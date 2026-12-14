@@ -37,9 +37,9 @@ void UpdateBeamEvent(
 		beam.time[raw.type] = raw.time;
 	}
 	const unsigned long long kTofMask =
-		(1ull << kBeamTof3_1) | (1ull << kBeamTof5_1);
+		(1ull << kBeamTof3_2) | (1ull << kBeamTof5_2);
 	if ((beam.flag & kTofMask) == kTofMask) {
-		beam.tof = beam.time[kBeamTof5_1] - beam.time[kBeamTof3_1];
+		beam.tof = beam.time[kBeamTof5_2] - beam.time[kBeamTof3_2];
 	}
 }
 

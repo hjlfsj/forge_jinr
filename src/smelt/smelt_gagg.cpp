@@ -1,8 +1,10 @@
 #include "include/smelt/smelt_gagg.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <numeric>
 
 #include <TFile.h>
 #include <TH1F.h>
@@ -21,6 +23,38 @@ constexpr int kGaggNum = 16;
 void UpdateGaggEvent(const RawCsiEvent &raw, GaggEvent &gagg) {
 	if (raw.index < 0 || raw.index >= kGaggNum) return;
 	Update(gagg, raw.index, raw.energy, raw.time);
+}
+
+// 对已填充的 [0, num) 按 energy 降序重排；
+// energy/time/index 三者同步交换，排序后 index[k] 仍是真实晶体编号。
+// 能量相同用 index 升序做 tie-breaker，保证结果确定。
+void SortGaggByEnergy(GaggEvent &gagg) {
+	if (gagg.num <= 1) return;
+	const int n = gagg.num < GaggEvent::kMaxNum ? gagg.num : GaggEvent::kMaxNum;
+
+	std::array<int, GaggEvent::kMaxNum> idx;
+	std::iota(idx.begin(), idx.begin() + n, 0);
+
+	std::sort(idx.begin(), idx.begin() + n,
+		[&](int a, int b) {
+			if (gagg.energy[a] != gagg.energy[b])
+				return gagg.energy[a] > gagg.energy[b];
+			return gagg.index[a] < gagg.index[b];
+		});
+
+	std::array<int,    GaggEvent::kMaxNum> e;
+	std::array<double, GaggEvent::kMaxNum> t;
+	std::array<int,    GaggEvent::kMaxNum> id;
+	for (int k = 0; k < n; ++k) {
+		e[k]  = gagg.energy[idx[k]];
+		t[k]  = gagg.time[idx[k]];
+		id[k] = gagg.index[idx[k]];
+	}
+	for (int k = 0; k < n; ++k) {
+		gagg.energy[k] = e[k];
+		gagg.time[k]   = t[k];
+		gagg.index[k]  = id[k];
+	}
 }
 
 int SmeltWithTrigger(
@@ -87,6 +121,7 @@ int SmeltWithTrigger(
 		if (min_time_entry - tofill_entry >= kSlotNum) {
 			for (size_t fill = tofill_entry; fill <= min_time_entry-kSlotNum; ++fill) {
 				gagg = slots[fill%kSlotNum];
+				SortGaggByEnergy(gagg);
 				opt.Fill();
 				Reset(slots[fill%kSlotNum]);
 			}
@@ -96,6 +131,7 @@ int SmeltWithTrigger(
 	}
 	for (size_t fill = tofill_entry; fill < trigger_time.size(); ++fill) {
 		gagg = slots[fill%kSlotNum];
+		SortGaggByEnergy(gagg);
 		opt.Fill();
 	}
 	if (report) printf("\b\b\b\b100%%\n");
@@ -151,13 +187,17 @@ int SmeltWithoutTrigger(
 			forge_window.Fill(raw.time - ref_time);
 			UpdateGaggEvent(raw, gagg);
 		} else {
+			SortGaggByEnergy(gagg);
 			opt.Fill();
 			Reset(gagg);
 			UpdateGaggEvent(raw, gagg);
 			ref_time = raw.time;
 		}
 	}
-	if (gagg.num != 0) opt.Fill();
+	if (gagg.num != 0) {
+		SortGaggByEnergy(gagg);
+		opt.Fill();
+	}
 	if (report) printf("\b\b\b\b100%%\n");
 
 	opf.cd();

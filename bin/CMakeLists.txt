@@ -75,6 +75,8 @@ target_link_libraries(
 	align_event
 	trigger_event
 	ppac_event
+	mwpc_event
+	vbeam_event
 	ROOT::Core
 	ROOT::Hist
 	ROOT::RIO

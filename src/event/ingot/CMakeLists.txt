@@ -37,3 +37,11 @@ target_link_libraries(align_event PUBLIC ROOT::Core ROOT::Tree ROOT::RIO)
 add_library(trigger_event trigger_event.cpp)
 target_include_directories(trigger_event PUBLIC ${PROJECT_SOURCE_DIR} ${ROOT_INCLUDE_DIRS})
 target_link_libraries(trigger_event PUBLIC ROOT::Core ROOT::Tree ROOT::RIO)
+
+add_library(mwpc_event mwpc_event.cpp)
+target_include_directories(mwpc_event PUBLIC ${PROJECT_SOURCE_DIR} ${ROOT_INCLUDE_DIRS})
+target_link_libraries(mwpc_event PUBLIC ROOT::Core ROOT::Tree ROOT::RIO)
+
+add_library(vbeam_event vbeam_event.cpp)
+target_include_directories(vbeam_event PUBLIC ${PROJECT_SOURCE_DIR} ${ROOT_INCLUDE_DIRS})
+target_link_libraries(vbeam_event PUBLIC ROOT::Core ROOT::Tree ROOT::RIO)

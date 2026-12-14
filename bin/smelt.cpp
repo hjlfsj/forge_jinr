@@ -17,6 +17,8 @@
 #include "include/event/ingot/dssd_event.h"
 #include "include/event/ingot/tafd_event.h"
 #include "include/event/ingot/ppac_event.h"
+#include "include/event/ingot/mwpc_event.h"
+#include "include/event/ingot/vbeam_event.h"
 #include "include/smelt/smelt_beam.h"
 #include "include/smelt/smelt_detector.h"
 #include "include/smelt/smelt_ppac.h"
@@ -50,7 +52,7 @@ TString GritVmeInputPath(
 	const char *detector,
 	int run
 ) {
-	return TString::Format("%s/%s_vme_%04d.root", grit_dir.c_str(), detector, run);
+	return TString::Format("%s/%s_t1_%04d.root", grit_dir.c_str(), detector, run);
 }
 
 TString IngotOutputPath(
@@ -176,7 +178,8 @@ bool NeedsVmeRun(const std::string &detector) {
 		|| detector == "t1csid"
 		|| detector == "tafd"
 		|| detector == "tafcsi"
-		|| detector == "vppac";
+		|| detector == "mwpc"
+		|| detector == "vbeam";
 }
 
 } // namespace
@@ -450,7 +453,8 @@ int main(int argc, char **argv) {
 			|| detector == "t1csid"
 			|| detector == "tafd"
 			|| detector == "tafcsi"
-			|| detector == "vppac"
+			|| detector == "mwpc"
+			|| detector == "vbeam"
 		) {
 			// 这些探测器用 vme_entries_matched（从 trigger_vme 按时间匹配得到）
 			if (!vme_times_loaded) {
@@ -528,12 +532,20 @@ int main(int argc, char **argv) {
 					"tafcsi",
 					true
 				);
-			} else if (detector == "vppac") {
-				result = forgerib::SmeltDetector<forgerib::PpacEvent>(
+			} else if (detector == "mwpc") {
+				result = forgerib::SmeltDetector<forgerib::MwpcEvent>(
 					vme_entries_matched,
-					GritVmeInputPath(grit_dir, "ppac", vme_run).Data(),
-					IngotOutputPath(ingot_dir, "vppac", trigger_type, xia_run).Data(),
-					"vppac",
+					GritVmeInputPath(grit_dir, "mwpc", vme_run).Data(),
+					IngotOutputPath(ingot_dir, "mwpc", trigger_type, xia_run).Data(),
+					"mwpc",
+					true
+				);
+			} else if (detector == "vbeam") {
+				result = forgerib::SmeltDetector<forgerib::VbeamEvent>(
+					vme_entries_matched,
+					GritVmeInputPath(grit_dir, "vbeam", vme_run).Data(),
+					IngotOutputPath(ingot_dir, "vbeam", trigger_type, xia_run).Data(),
+					"vbeam",
 					true
 				);
 			}
