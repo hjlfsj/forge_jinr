@@ -19,7 +19,7 @@ struct DecodeEvent {
 
 struct DecodeTraces {
 	size_t length;
-	uint16_t samples[1000];
+	uint16_t samples[5000];
 	bool out_of_range;
 };
 

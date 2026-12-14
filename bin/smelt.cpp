@@ -362,11 +362,11 @@ int main(int argc, char **argv) {
 				1000.0,
 				true
 			);
-		} else if (detector == "t0s_trace") {
+		} else if (detector == "t0gagg_trace") {
 			result = forgerib::SmeltT0s_trace(
 				triggers,
-				GritInputPath(grit_dir, "t0s_trace", xia_run).Data(),
-				IngotOutputPath(ingot_dir, "t0s_trace", trigger_type, xia_run).Data(),
+				GritInputPath(grit_dir, "t0gagg_trace", xia_run).Data(),
+				IngotOutputPath(ingot_dir, "t0gagg_trace", trigger_type, xia_run).Data(),
 				1000.0,
 				true
 			);

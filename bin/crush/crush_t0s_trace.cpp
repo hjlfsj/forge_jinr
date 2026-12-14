@@ -22,7 +22,7 @@ void DecodeT0sWithTrace(
 	bool report
 ) {
 	TString filename = TString::Format(
-		"%s/t0s_trace_%04d.root",
+		"%s/t0gagg_trace_%04d.root",
 		output_path,
 		run
 	);
@@ -32,13 +32,13 @@ void DecodeT0sWithTrace(
 	forgerib::SetupOutput_trace(&opt, t0s);
 
 	if (report) {
-		printf("Decoding T0s with traces   0%%");
+		printf("Decoding T0gagg with traces   0%%");
 		fflush(stdout);
 	}
 	size_t last_percentage = 0;
 
 	std::unique_ptr<forgerib::RawReader> reader(
-		new forgerib::RawReader(raw_path, raw_prefix, run, 2, 6, 100)
+		new forgerib::RawReader(raw_path, raw_prefix, run, 0, 7, 100)
 	);
 	forgerib::DecodeEvent event;
 	event.used = true;
@@ -57,13 +57,13 @@ void DecodeT0sWithTrace(
 		if (b >= 16) bytes += b;
 		else break;
 
-		if (event.channel != 8) continue;
+		if (event.channel != 2) continue;
 
 		t0s.energy = event.energy;
 		t0s.time = event.time;
 		t0s.cv = event.cfd_valid;
 		// t0s.length = traces.length > 200 ? 200 : traces.length;
-        t0s.length = 200;
+        t0s.length = 4000;
 
 		for (int i = 0; i < t0s.length; i++) {
 			t0s.samples[i] = traces.samples[i];
@@ -82,7 +82,7 @@ void DecodeT0sWithTrace(
 } // namespace
 
 int main(int argc, char **argv) {
-	cxxopts::Options options("crush_t0s_trace", "crush T0s traces into ROOT output");
+	cxxopts::Options options("crush_t0gagg_trace", "crush T0gagg traces into ROOT output");
 	options.add_options()
 		("h,help", "Print usage")
 		(
@@ -116,8 +116,8 @@ int main(int argc, char **argv) {
 	);
 
 	DecodeT0sWithTrace(
-		config.paths.raw_xia2.c_str(),
-		config.prefix.raw_xia2.c_str(),
+		config.paths.raw_xia0.c_str(),
+		config.prefix.raw_xia0.c_str(),
 		output_dir.c_str(),
 		run,
 		true

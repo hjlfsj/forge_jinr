@@ -34,10 +34,12 @@ void UpdateSiliconEvent(
 		silicon.time = raw.time;
 		silicon.energy = raw.energy;
 		silicon.length = raw.length;
-		for (int i = 0; i < 200; i++) {
+		for (int i = 0; i < silicon.length; i++) {
 			silicon.samples[i] = raw.samples[i];
 		}
 		silicon.out_of_range = raw.out_of_range;
+
+		if (silicon.valid == false) silicon.length = 0;
 	}
 }
 

@@ -19,7 +19,7 @@ void SetupOutput_trace(TTree *tree, Silicon_trace_Event &event) {
 	tree->Branch("time", &event.time, "time/D");
 	tree->Branch("energy", &event.energy, "energy/I");
 	tree->Branch("length", &event.length, "length/I");
-	tree->Branch("samples", event.samples, "samples[200]/s");
+	tree->Branch("samples", event.samples, "samples[length]/s");
 	tree->Branch("out_of_range", &event.out_of_range, "out_of_range/O");
 }
 

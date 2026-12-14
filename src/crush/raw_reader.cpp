@@ -231,8 +231,8 @@ int RawReader::Read(
 	int trace_out_of_range = header_.data[3] >> 31;
 	if (trace) {
 		trace->out_of_range = trace_out_of_range == 1;
-		if (trace_length > 1000) {
-			trace->length = 1000;
+		if (trace_length > 5000) {
+			trace->length = 5000;
 			handle_.read((char*)(trace->samples), 2000);
 			handle_.seekg((trace_length - 1000) * 2, std::ios_base::cur);
 		} else {

@@ -18,7 +18,7 @@ struct Silicon_trace_Event {
 	double time;
 	int energy;
 	int length;
-	uint16_t samples[200];
+	uint16_t samples[4000];
 	bool out_of_range;
 };
 

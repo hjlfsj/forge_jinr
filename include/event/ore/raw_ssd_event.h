@@ -20,7 +20,7 @@ struct Rawssd_with_trace_Event
 	double time;
 	bool cv;
 	int length;
-	uint16_t samples[200];
+	uint16_t samples[5000];
 	bool out_of_range;
 };
 

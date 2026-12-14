@@ -37,7 +37,7 @@ void SetupOutput_trace(TTree *tree, Rawssd_with_trace_Event &event) {
 	tree->Branch("time", &event.time, "t/D");
 	tree->Branch("cv", &event.cv, "cv/O");
 	tree->Branch("length", &event.length, "l/I");
-	tree->Branch("samples", event.samples, "samples[200]/s");
+	tree->Branch("samples", event.samples, "samples[5000]/s");
 	tree->Branch("out_of_range", &event.out_of_range, "out_of_range/O");
 }
 }
