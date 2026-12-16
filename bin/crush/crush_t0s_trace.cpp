@@ -57,7 +57,7 @@ void DecodeT0sWithTrace(
 		if (b >= 16) bytes += b;
 		else break;
 
-		if (event.channel != 2) continue;
+		if (event.channel != 3) continue;
 
 		t0s.energy = event.energy;
 		t0s.time = event.time;

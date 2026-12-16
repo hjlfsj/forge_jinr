@@ -2,20 +2,19 @@
 //========= Macro generated from object: Li_cut/Graph
 //========= by ROOT version6.30/08
    
-   cutg = new TCutG("Li_cut",8);
-   cutg->SetVarX("gagg.energy[0]");
-   cutg->SetVarY("e[0]");
+   cutg = new TCutG("Li_cut",9);
+   cutg->SetVarX("gagg.energy vs d2.energy[0] (all cut events)");
+   cutg->SetVarY("");
    cutg->SetTitle("Graph");
    cutg->SetFillStyle(1000);
-   cutg->SetLineColor(2);
-   cutg->SetLineWidth(2);
-   cutg->SetPoint(0,628.258,15075.9);
-   cutg->SetPoint(1,7197.6,8101.85);
-   cutg->SetPoint(2,15174.7,5494.43);
-   cutg->SetPoint(3,16217.4,6970.92);
-   cutg->SetPoint(4,4460.38,14918.8);
-   cutg->SetPoint(5,1358.19,17212.1);
-   cutg->SetPoint(6,602.19,14981.7);
-   cutg->SetPoint(7,628.258,15075.9);
+   cutg->SetPoint(0,364.865,16511.2);
+   cutg->SetPoint(1,3355.57,10020.9);
+   cutg->SetPoint(2,8434.11,6492.2);
+   cutg->SetPoint(3,14218,5420.99);
+   cutg->SetPoint(4,14274.4,6933.29);
+   cutg->SetPoint(5,7390.19,11029.1);
+   cutg->SetPoint(6,2424.5,17078.3);
+   cutg->SetPoint(7,449.508,16511.2);
+   cutg->SetPoint(8,364.865,16511.2);
    cutg->Draw("");
 }

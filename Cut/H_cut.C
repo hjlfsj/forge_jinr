@@ -2,7 +2,7 @@
 //========= Macro generated from object: H_cut/Graph
 //========= by ROOT version6.30/08
    
-   cutg = new TCutG("H_cut",11);
+   TCutG *cutg = new TCutG("H_cut",11);
    cutg->SetVarX("gagg.energy[0]");
    cutg->SetVarY("e[0]");
    cutg->SetTitle("Graph");

@@ -7,27 +7,16 @@
 //   p       -> 上一个有效事件
 //   q       -> 退出
 //   数字 n  -> 跳到该有效事件序号 n（有效事件列表的序号，不是原始 entry）
+//   画布支持 zoom / unzoom / 拖动（ROOT 标准 GUI 操作）
 //
-// 画布 2x2：
-//   pad(1) 左上：波形（标 k1/k2）
-//   pad(2) 右上：移动平均导数
-//   pad(3) 左下：上升时间 vs 能量
-//   pad(4) 右下：1-Q1/Q2 vs 能量
-//   第二画布（上下两 pad）：
-//     上：Q2/Q3 vs 能量
-//     下：Q/H vs 能量   （Q=整段扣基线积分，H=samples[k2]-baseline）
+// 堆积检测：
+//   k2_raw 之后若再次出现 D[k] >= kDiffThreshold，判为堆积事件，
+//   该事件不进入 goodEntries（既不在总谱，也不在逐事件扫描）。
 //
-// 数据来源：
-//   主树   : match/t0d2_%04d.root        ("tree", 分支 num/front_strip/back_strip/e/time/x/y/z/merge_tag/energy_diff)
-//   friend : ingot/t0gagg_trace_%04d.root ("gagg", 分支 valid/time/energy/length/samples/out_of_range)
-//
-// 事件筛选：
-//   d2.num == 1  &&  gagg.valid  &&  (d2.e[0], gagg.energy) 落在 cut/g3_4He_cut 内
-//
-// 说明：
-//   筛选后事件数远小于原始 entry 数（8M+），程序先遍历整条链，把通过的 entry 号
-//   记录到 vector<Long64_t> goodEntries 中；交互时用序号在 goodEntries 里定位，
-//   然后 GetEntry(entry) 并读取 gagg friend 的对应分支。
+// 多 cut：
+//   同时加载 H_cut, He_cut, Li_cut, Be_cut；
+//   c 和 c2 上的 2D 直方图画总谱（所有通过基本筛选的事件）；
+//   新建 c3（2x1）用 TGraph 画 hRise / hRatio，只按 4 个 cut 用不同颜色标记。
 
 #include <iostream>
 #include <string>
@@ -35,6 +24,9 @@
 #include <cctype>
 #include <cmath>
 #include <algorithm>
+
+#include <sys/select.h>
+#include <unistd.h>
 
 #include "TFile.h"
 #include "TTree.h"
@@ -47,11 +39,13 @@
 #include "TLine.h"
 #include "TMarker.h"
 #include "TText.h"
+#include "TLegend.h"
 #include "TCutG.h"
 #include "TROOT.h"
+#include "TSystem.h"
 
-constexpr int    W               = 100;
-constexpr double kDiffThreshold  = 20.0;
+constexpr int    W               = 20;
+constexpr double kDiffThreshold  = 5.0;
 constexpr int    kMaxSamples     = 5000;
 constexpr int    kBasePoints     = 150;
 constexpr int    kW2             = 300;   // Q2 窗口
@@ -59,12 +53,19 @@ constexpr int    kQ3Span         = 4000;  // Q3 窗口
 
 constexpr int    kMaxMul   = 32;
 
-// ---- 单个 cut 配置 ----
-const char* kCutMacro = "/home/jinrdaq/jinr_ana/forge_jinr/Cut/H_cut.C";
-const char* kCutName  = "H_cut";
+// ---- 4 个 cut 配置 ----
+const char* kCutMacros[4] = {
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/H_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/He_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Li_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Be_cut.C"
+};
+const char* kCutNames[4] = { "H_cut", "He_cut", "Li_cut", "Be_cut" };
+const int   kCutColors[4] = { kBlack, kRed, kBlue, kGreen + 2 };
 
 struct EventAnalysis {
     bool   valid   = false;
+    bool   pileup  = false;   // 堆积标记
     int    k1      = -1;
     int    k2      = -1;
     double baseline = 0.0;
@@ -77,6 +78,7 @@ struct EventAnalysis {
     double q2q3      = 0.0;
     double H         = 0.0;
     double QoverH    = 0.0;
+    int    cutIdx    = -1;   // 落在哪个 cut：0=H,1=He,2=Li,3=Be,-1=无
 };
 
 EventAnalysis analyze_event(const UShort_t* samples, int len)
@@ -109,13 +111,21 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     if (k1_raw < 0) return a;
 
     int k2_raw = k1_raw;
-    double dmax = D[k1_raw];
-    for (int k = k1_raw; k <= kMax; ++k) {
-        if (D[k] > dmax) { dmax = D[k]; k2_raw = k; }
+    for (int k = k1_raw + 1; k <= kMax; ++k) {
+        if (D[k] < 0) { k2_raw = k; break; }
+    }
+
+    // 堆积检测
+    for (int k = k2_raw + 1; k <= kMax; ++k) {
+        if (D[k] >= kDiffThreshold) {
+            a.pileup = true;
+            a.valid  = false;
+            return a;
+        }
     }
 
     int k1 = k1_raw + 2 * W;
-    int k2 = k2_raw + 2 * W;
+    int k2 = k2_raw + 1 * W;
     if (k1 >= len) k1 = len - 1;
     if (k2 >= len) k2 = len - 1;
     if (k2 < k1) k2 = k1;
@@ -127,7 +137,7 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
         Q1 += (double)samples[i] - baseline;
 
     double Q2 = 0.0;
-    for (int i = 0; i < len; ++i)
+    for (int i = k2+1; i < len; ++i)
         Q2 += (double)samples[i] - baseline;
 
     int q2Lo = k2;
@@ -158,25 +168,28 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     return a;
 }
 
-void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
+void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
                     int runLo = 158, int runHi = 173)
 {
-    // ---- 加载 cut 文件 ----
-    gROOT->Macro(kCutMacro);
-    TCutG *cut = (TCutG*)gROOT->FindObject(kCutName);
-    if (!cut) {
-        std::cerr << "Cannot find TCutG '" << kCutName
-                  << "' after loading " << kCutMacro << "\n";
-        return;
+    // ---- 加载 4 个 cut ----
+    TCutG *cuts[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int c = 0; c < 4; ++c) {
+        gROOT->Macro(kCutMacros[c]);
+        cuts[c] = (TCutG*)gROOT->FindObject(kCutNames[c]);
+        if (!cuts[c]) {
+            std::cerr << "Cannot find TCutG '" << kCutNames[c]
+                      << "' after loading " << kCutMacros[c] << "\n";
+            return;
+        }
     }
 
     // ---- 建立 TChain + friend ----
     TChain *chain  = new TChain("tree");
     TChain *gChain = new TChain("tree");
 
-    for (int i = runLo; i < runHi; ++i) {
-        chain->Add(TString::Format("%s/match/t0d2_%04d.root", baseDir, i));
-        gChain->Add(TString::Format("%s/ingot/t0gagg_trace_%04d.root", baseDir, i));
+    {
+        chain->Add(TString::Format("%s/out0318_0319_d2.root", baseDir));
+        gChain->Add(TString::Format("%s/out0318_0319_gagg.root", baseDir));
     }
     chain->AddFriend(gChain, "gagg");
 
@@ -187,7 +200,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
     }
     std::cout << "Chain entries: " << nAll << "\n";
 
-    // ---- 主树 (d2) 分支：名字与 tree->Print() 一致 ----
+    // ---- 主树 (d2) 分支 ----
     Int_t    num = 0;
     Double_t d2_fs[kMaxMul] = {0};
     Double_t d2_bs[kMaxMul] = {0};
@@ -200,15 +213,15 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
     Double_t d2_ed[kMaxMul] = {0};
 
     chain->SetBranchAddress("num", &num);
-    if (chain->GetBranch("fs")) chain->SetBranchAddress("fs", d2_fs);
-    if (chain->GetBranch("bs")) chain->SetBranchAddress("bs", d2_bs);
-    if (chain->GetBranch("energy"))  chain->SetBranchAddress("energy",  d2_e);
-    if (chain->GetBranch("t"))  chain->SetBranchAddress("t",  d2_t);
-    if (chain->GetBranch("x"))  chain->SetBranchAddress("x",  d2_x);
-    if (chain->GetBranch("y"))  chain->SetBranchAddress("y",  d2_y);
-    if (chain->GetBranch("z"))  chain->SetBranchAddress("z",  d2_z);
-    if (chain->GetBranch("mt")) chain->SetBranchAddress("mt", d2_mt);
-    if (chain->GetBranch("ed")) chain->SetBranchAddress("ed", d2_ed);
+    if (chain->GetBranch("front_strip")) chain->SetBranchAddress("front_strip", d2_fs);
+    if (chain->GetBranch("back_strip"))  chain->SetBranchAddress("back_strip",  d2_bs);
+    if (chain->GetBranch("energy"))      chain->SetBranchAddress("energy",      d2_e);
+    if (chain->GetBranch("time"))        chain->SetBranchAddress("time",        d2_t);
+    if (chain->GetBranch("x"))           chain->SetBranchAddress("x",           d2_x);
+    if (chain->GetBranch("y"))           chain->SetBranchAddress("y",           d2_y);
+    if (chain->GetBranch("z"))           chain->SetBranchAddress("z",           d2_z);
+    if (chain->GetBranch("merge_tag"))   chain->SetBranchAddress("merge_tag",   d2_mt);
+    if (chain->GetBranch("energy_diff")) chain->SetBranchAddress("energy_diff", d2_ed);
 
     // ---- friend 树 (gagg) 分支 ----
     Bool_t   g_valid  = false;
@@ -225,91 +238,83 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
     chain->SetBranchAddress("gagg.samples",      g_samples);
     chain->SetBranchAddress("gagg.out_of_range", &g_oor);
 
-    // ---- 筛选 ----
-    std::cout << "Scanning " << nAll << " entries for cut '" << kCutName << "' ...\n";
+    // ---- 筛选（含堆积剔除） ----
+    std::cout << "Scanning " << nAll << " entries for cuts ...\n";
     std::vector<Long64_t> goodEntries;
     goodEntries.reserve(100000);
 
-
-    std::cout << "nAll = " << nAll << "\n";
-    std::cout << "Branch num  = " << chain->GetBranch("num")  << "\n";
-    std::cout << "Branch gagg.valid = " << chain->GetBranch("gagg.valid") << "\n";
-    std::cout << "Branch gagg.length= " << chain->GetBranch("gagg.length")<< "\n";
-
-    // 打印前 5 个 entry 的原始值
-    for (Long64_t i = 0; i < std::min<Long64_t>(5, nAll); ++i) {
-        Long64_t got = chain->GetEntry(i);
-        std::cout << "entry " << i
-                << " got=" << got
-                << " num=" << num
-                << " g_valid=" << g_valid
-                << " g_length=" << g_length
-                << " g_energy=" << g_energy
-                << " d2_e[0]=" << d2_e[0] << "\n";
-    }
     Long64_t nPass = 0;
+    Long64_t nPileup = 0;
     for (Long64_t i = 0; i < nAll; ++i) {
         chain->GetEntry(i);
         if ((i + 1) % 200000 == 0 || i + 1 == nAll) {
             std::cout << "\r  scanned " << (i + 1) << " / " << nAll
-                      << "  (pass=" << nPass << ")   " << std::flush;
+                      << "  (pass=" << nPass << ", pileup=" << nPileup << ")   "
+                      << std::flush;
         }
         if (num != 1)          continue;
         if (!g_valid)          continue;
         if (g_length <= 0)     continue;
-        if (num > kMaxMul) {
-            std::cerr << "\nWARNING: num=" << num << " > kMaxMul=" << kMaxMul
-                      << " at entry " << i << ", skipping\n";
+        if (num > kMaxMul)     continue;
+
+        int len = g_length;
+        if (len < 0) len = 0;
+        if (len > kMaxSamples) len = kMaxSamples;
+        EventAnalysis a = analyze_event(g_samples, len);
+        if (a.pileup) {
+            ++nPileup;
             continue;
         }
+        if (!a.valid) continue;
 
-        double best_e = d2_e[0];
-
-        // if ( g_energy <10) continue;
-        if (cut->IsInside((double)g_energy, best_e)) 
-        {
-            ++nPass;
-            goodEntries.push_back(i);
-        }
-
-        
+        ++nPass;
+        goodEntries.push_back(i);
     }
-    std::cout << "\nCut scan done. Good events: " << goodEntries.size() << "\n";
+    std::cout << "\nScan done. Good events: " << goodEntries.size()
+              << " (pileup skipped: " << nPileup << ")\n";
 
     if (goodEntries.empty()) {
-        std::cerr << "No events pass the cut. Nothing to display.\n";
+        std::cerr << "No events pass. Nothing to display.\n";
         return;
     }
 
-    // ---- 全量计算分析图 ----
+    // ---- 全量计算分析图（总谱） ----
     TH2D *hRise = new TH2D("hRise",
         "Rise time vs Energy;Energy (ADC);Rise time (samples)",
-        500, 0, 15000, 200, 0, 200);
+        1000, 0, 20000, 200, 0, 200);
     hRise->SetDirectory(0);
 
     TH2D *hRatio = new TH2D("hRatio",
         "1 - Q1/Q2 vs Energy;Energy (ADC);1 - Q1/Q2",
-        500, 0, 15000, 1000, 0.8, 1.0);
+        1000, 0, 20000, 1000, 0.85, 1.05);
     hRatio->SetDirectory(0);
 
     TH2D *hQ2Q3 = new TH2D("hQ2Q3",
         "Q2/Q3 vs Energy;Energy (ADC);Q2/Q3",
-        500, 0, 15000, 1000, 0.0, 1.0);
+        500, 0, 15000, 1000, 0.0, 1.1);
     hQ2Q3->SetDirectory(0);
 
     TH2D *hQH = new TH2D("hQH",
         "Q/H vs Energy;Energy (ADC);Q/H (samples)",
-        500, 0, 15000, 1000, 0.0, 3000.0);
+        1000, 0, 5000, 1000, 0.9, 1.1);
     hQH->SetDirectory(0);
 
     TH2D *hCut = new TH2D("hCut",
-        "d2.e[0] vs gagg.energy (with cut);gagg.energy;d2.e[0]",
+        "d2.e[0] vs gagg.energy;gagg.energy;d2.e[0]",
         500, 0, 15000, 500, 0, 15000);
     hCut->SetDirectory(0);
 
+    TH2D *hCutAll = new TH2D("hCutAll",
+        "gagg.energy vs d2.energy[0] (all selected);gagg.energy (ADC);d2.energy[0] (ADC)",
+        1000, 0, 20000, 1000, 0, 50000);
+    hCutAll->SetDirectory(0);
+
     std::vector<EventAnalysis> anaAll(goodEntries.size());
 
-    std::cout << "Pre-computing analysis for " << goodEntries.size() << " cut events ...\n";
+    // 按 cut 分组的 TGraph 数据（不再需要总谱点）
+    std::vector<double> gxCut[4], gyRiseCut[4], gyRatioCut[4];
+
+    std::cout << "Pre-computing analysis for " << goodEntries.size() << " events ...\n";
     for (size_t j = 0; j < goodEntries.size(); ++j) {
         chain->GetEntry(goodEntries[j]);
         int len = g_length;
@@ -318,18 +323,57 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
 
         EventAnalysis a = analyze_event(g_samples, len);
         anaAll[j] = a;
+
+        // 判断落在哪个 cut（按顺序，取第一个命中的）
+        int cidx = -1;
+        for (int c = 0; c < 4; ++c) {
+            if (cuts[c]->IsInside((double)g_energy, d2_e[0])) {
+                cidx = c;
+                break;
+            }
+        }
+        anaAll[j].cutIdx = cidx;
+
         hCut->Fill((double)g_energy, d2_e[0]);
+        hCutAll->Fill((double)g_energy, d2_e[0]);
         if (a.valid) {
             hRise->Fill((double)g_energy, a.rise);
             hRatio->Fill((double)g_energy, a.oneMinusRatio);
             hQ2Q3->Fill((double)g_energy, a.q2q3);
-            hQH->Fill((double)g_energy, a.QoverH);
+            hQH->Fill(a.H, a.oneMinusRatio);
+
+            // 按 cut 分组
+            if (cidx >= 0) {
+                gxCut[cidx].push_back((double)g_energy);
+                gyRiseCut[cidx].push_back(a.rise);
+                gyRatioCut[cidx].push_back(a.oneMinusRatio);
+            }
         }
         if ((j + 1) % 500 == 0 || j + 1 == goodEntries.size()) {
             std::cout << "\r  " << (j + 1) << " / " << goodEntries.size() << std::flush;
         }
     }
     std::cout << "\nPre-compute done.\n";
+
+    // ---- 构建 4 个 cut 的 TGraph ----
+    TGraph *grRiseCut[4] = {nullptr, nullptr, nullptr, nullptr};
+    TGraph *grRatioCut[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int c = 0; c < 4; ++c) {
+        grRiseCut[c] = new TGraph((int)gxCut[c].size());
+        grRiseCut[c]->SetName(TString::Format("grRise_%s", kCutNames[c]));
+        grRatioCut[c] = new TGraph((int)gxCut[c].size());
+        grRatioCut[c]->SetName(TString::Format("grRatio_%s", kCutNames[c]));
+        for (int p = 0; p < (int)gxCut[c].size(); ++p) {
+            grRiseCut[c]->SetPoint(p, gxCut[c][p], gyRiseCut[c][p]);
+            grRatioCut[c]->SetPoint(p, gxCut[c][p], gyRatioCut[c][p]);
+        }
+        grRiseCut[c]->SetMarkerStyle(20);
+        grRiseCut[c]->SetMarkerSize(0.6);
+        grRiseCut[c]->SetMarkerColor(kCutColors[c]);
+        grRatioCut[c]->SetMarkerStyle(20);
+        grRatioCut[c]->SetMarkerSize(0.6);
+        grRatioCut[c]->SetMarkerColor(kCutColors[c]);
+    }
 
     // ---- 画布 2x2 ----
     TCanvas *c = new TCanvas("cview", "Event waveform + analysis", 1200, 900);
@@ -361,8 +405,17 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
     mQH->SetMarkerColor(kRed);
     mQH->SetMarkerSize(2.0);
 
-    TCanvas *c2 = new TCanvas("cQ", "Q2/Q3 and Q/H vs Energy", 900, 1000);
-    c2->Divide(1, 2);
+    TMarker *mCut = new TMarker(0, 0, 29);
+    mCut->SetMarkerColor(kRed);
+    mCut->SetMarkerSize(2.5);
+
+    // ---- 第二画布：2x2 ----
+    TCanvas *c2 = new TCanvas("cQ", "Q2/Q3, Q/H, energy correlation", 1200, 900);
+    c2->Divide(2, 2);
+
+    // ---- 新建 c3：2x1，TGraph 画 rise / ratio，只按 4 个 cut 标记 ----
+    TCanvas *c3 = new TCanvas("c3", "Rise and 1-Q1/Q2 vs Energy (by cut)", 1000, 1000);
+    c3->Divide(1, 2);
 
     std::vector<double> pref(kMaxSamples + 1, 0.0);
 
@@ -412,29 +465,13 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
         // ---- 分析结果 ----
         const EventAnalysis &a = anaAll[cur];
         if (a.valid) {
-            std::cout << "\n  GoodEvt " << cur << " (raw " << rawEntry << ")"
-                      << ": num=" << num
-                      << ", E_gagg=" << g_energy
-                      << ", E_d2[0]=" << d2_e[0]
-                      << ", k1=" << a.k1 << ", k2=" << a.k2
-                      << ", rise=" << a.rise
-                      << ", baseline=" << a.baseline
-                      << ", Q1=" << a.Q1 << ", Q2=" << a.Q2
-                      << ", 1-Q1/Q2=" << a.oneMinusRatio
-                      << ", Q2w=" << a.Q2_window
-                      << ", Q3w=" << a.Q3_window
-                      << ", Q2/Q3=" << a.q2q3
-                      << ", H=" << a.H
-                      << ", Q/H=" << a.QoverH << "\n";
             mRise->SetX((double)g_energy);  mRise->SetY(a.rise);
             mRatio->SetX((double)g_energy); mRatio->SetY(a.oneMinusRatio);
             mQ2Q3->SetX((double)g_energy);  mQ2Q3->SetY(a.q2q3);
             mQH->SetX((double)g_energy);    mQH->SetY(a.QoverH);
-        } else {
-            std::cout << "\n  GoodEvt " << cur << " (raw " << rawEntry
-                      << "): invalid (no D[k] >= " << kDiffThreshold
-                      << " or too short)\n";
         }
+        mCut->SetX((double)g_energy);
+        mCut->SetY(d2_e[0]);
 
         // ---- pad 1 ----
         c->cd(1);
@@ -483,7 +520,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
             thr->Draw("SAME");
             if (a.valid) {
                 int k1raw = a.k1 - 2 * W;
-                int k2raw = a.k2 - 2 * W;
+                int k2raw = a.k2 - 1 * W;
                 if (k1raw >= 0 && k1raw <= kMax) {
                     TLine *l1 = new TLine(k1raw, -1e6, k1raw, 1e6);
                     l1->SetLineColor(kOrange + 2);
@@ -511,7 +548,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
 
         c->Update();
 
-        // ---- 第二画布 ----
+        // ---- 第二画布 c2：2x2 ----
         c2->cd(1);
         c2->GetPad(1)->SetGrid();
         hQ2Q3->Draw("COLZ");
@@ -522,14 +559,96 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
         hQH->Draw("COLZ");
         if (a.valid) mQH->Draw("SAME");
 
+        c2->cd(3);
+        c2->GetPad(3)->SetGrid();
+        hCutAll->Draw("COLZ");
+        mCut->Draw("SAME");
+
+        c2->cd(4);
+        c2->GetPad(4)->SetGrid();
+        hCut->Draw("COLZ");
+
         c2->Update();
 
-        // ---- 交互 ----
+        // ---- c3：2x1，只画 4 个 cut 的 TGraph ----
+        // pad(1): rise vs energy
+        c3->cd(1);
+        c3->GetPad(1)->SetGrid();
+        bool first1 = true;
+        for (int cidx = 0; cidx < 4; ++cidx) {
+            if (grRiseCut[cidx]->GetN() > 0) {
+                if (first1) {
+                    grRiseCut[cidx]->Draw("AP");
+                    grRiseCut[cidx]->SetTitle("Rise time vs Energy (by cut);Energy (ADC);Rise time (samples)");
+                    grRiseCut[cidx]->SetMinimum(0.0);
+                    grRiseCut[cidx]->SetMaximum(150.0);
+                    grRiseCut[cidx]->GetXaxis()->SetLimits(0.0, 15000.0);
+                    first1 = false;
+                } else {
+                    grRiseCut[cidx]->Draw("P SAME");
+                }
+            }
+        }
+        
+        TLegend *leg1 = new TLegend(0.7, 0.75, 0.9, 0.9);
+        for (int cidx = 0; cidx < 4; ++cidx)
+            leg1->AddEntry(grRiseCut[cidx], kCutNames[cidx], "p");
+        leg1->Draw("SAME");
+
+        // pad(2): 1-Q1/Q2 vs energy
+        c3->cd(2);
+        c3->GetPad(2)->SetGrid();
+        bool first2 = true;
+        for (int cidx = 0; cidx < 4; ++cidx) {
+            if (grRatioCut[cidx]->GetN() > 0) {
+                if (first2) {
+                    grRatioCut[cidx]->Draw("AP");
+                    grRatioCut[cidx]->SetTitle("1 - Q1/Q2 vs Energy (by cut);Energy (ADC);1 - Q1/Q2");
+                    first2 = false;
+                    grRatioCut[cidx]->GetXaxis()->SetLimits(0.0, 15000.0);
+                } else {
+                    grRatioCut[cidx]->Draw("P SAME");
+                }
+            }
+        }
+        TLegend *leg2 = new TLegend(0.7, 0.75, 0.9, 0.9);
+        for (int cidx = 0; cidx < 4; ++cidx)
+            leg2->AddEntry(grRatioCut[cidx], kCutNames[cidx], "p");
+        leg2->Draw("SAME");
+
+        c3->Update();
+
+        // ---- 交互：非阻塞轮询 + 处理 ROOT GUI 事件 ----
         std::cout << "\n[GoodEvt " << cur << "/" << (goodEntries.size() - 1)
                   << "] 回车=下一个, p=上一个, q=退出, 数字=跳到该有效事件序号: "
                   << std::flush;
+
         std::string line;
-        if (!std::getline(std::cin, line)) break;
+        bool gotLine = false;
+        while (!gotLine) {
+            gSystem->ProcessEvents();
+
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(STDIN_FILENO, &fds);
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 100000;
+            int ret = select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv);
+            if (ret > 0 && FD_ISSET(STDIN_FILENO, &fds)) {
+                if (std::getline(std::cin, line)) {
+                    gotLine = true;
+                } else {
+                    gotLine = true;
+                    line = "q";
+                }
+            }
+
+            if (!c || c->IsZombie()) {
+                gotLine = true;
+                line = "q";
+            }
+        }
 
         size_t b = line.find_first_not_of(" \t\r\n");
         if (b == std::string::npos) { ++cur; continue; }
@@ -549,7 +668,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
                     cur = v;
                 else
                     std::cout << "Invalid good-event index: " << tok
-                              << " (range 0.." << (goodEntries.size() - 1) << ")\n";
+                              << "  (range 0.." << (goodEntries.size() - 1) << ")\n";
             } catch (...) {
                 std::cout << "Unknown command: " << tok << "\n";
             }

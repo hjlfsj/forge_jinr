@@ -2,21 +2,20 @@
 //========= Macro generated from object: He_cut/Graph
 //========= by ROOT version6.30/08
    
-   cutg = new TCutG("He_cut",9);
-   cutg->SetVarX("gagg.energy[0]");
-   cutg->SetVarY("e[0]");
+   cutg = new TCutG("He_cut",10);
+   cutg->SetVarX("gagg.energy vs d2.energy[0] (all cut events)");
+   cutg->SetVarY("");
    cutg->SetTitle("Graph");
    cutg->SetFillStyle(1000);
-   cutg->SetLineColor(2);
-   cutg->SetLineWidth(2);
-   cutg->SetPoint(0,628.258,10300.9);
-   cutg->SetPoint(1,10560.5,5714.33);
-   cutg->SetPoint(2,15174.7,4269.26);
-   cutg->SetPoint(3,13428.1,1504.76);
-   cutg->SetPoint(4,2791.97,4049.35);
-   cutg->SetPoint(5,523.983,7819.12);
-   cutg->SetPoint(6,523.983,10206.6);
-   cutg->SetPoint(7,732.534,10300.9);
-   cutg->SetPoint(8,628.258,10300.9);
+   cutg->SetPoint(0,167.366,7694.9);
+   cutg->SetPoint(1,2480.93,3864.75);
+   cutg->SetPoint(2,10832.3,1311.32);
+   cutg->SetPoint(3,15572.3,1512.91);
+   cutg->SetPoint(4,14754.1,3696.77);
+   cutg->SetPoint(5,7756.97,5208.67);
+   cutg->SetPoint(6,2706.64,7728.5);
+   cutg->SetPoint(7,477.722,10181.1);
+   cutg->SetPoint(8,195.58,7694.9);
+   cutg->SetPoint(9,167.366,7694.9);
    cutg->Draw("");
 }
