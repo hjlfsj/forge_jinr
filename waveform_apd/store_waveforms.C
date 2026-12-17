@@ -32,7 +32,7 @@ constexpr int kMaxSamples = 5000;
 constexpr int kMaxMul     = 1024;
 
 void store_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp",
-                     int runLo = 319, int runHi = 320,
+                     int runLo = 323, int runHi = 325,
                      const char* outDir = "/home/jinrdaq/root_data/exp/PSD")
 {
     gSystem->mkdir(outDir, kTRUE);

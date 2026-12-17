@@ -38,7 +38,7 @@ void DecodeT0sWithTrace(
 	size_t last_percentage = 0;
 
 	std::unique_ptr<forgerib::RawReader> reader(
-		new forgerib::RawReader(raw_path, raw_prefix, run, 0, 7, 100)
+		new forgerib::RawReader(raw_path, raw_prefix, run, 0, 0, 500)
 	);
 	forgerib::DecodeEvent event;
 	event.used = true;
@@ -57,7 +57,7 @@ void DecodeT0sWithTrace(
 		if (b >= 16) bytes += b;
 		else break;
 
-		if (event.channel != 3) continue;
+		if (event.channel != 5) continue;
 
 		t0s.energy = event.energy;
 		t0s.time = event.time;

@@ -44,10 +44,10 @@
 #include "TROOT.h"
 #include "TSystem.h"
 
-constexpr int    W               = 20;
-constexpr double kDiffThreshold  = 5.0;
+constexpr int    W               = 45;
+constexpr double kDiffThreshold  = 10.0;
 constexpr int    kMaxSamples     = 5000;
-constexpr int    kBasePoints     = 150;
+constexpr int    kBasePoints     = 50;
 constexpr int    kW2             = 300;   // Q2 窗口
 constexpr int    kQ3Span         = 4000;  // Q3 窗口
 
@@ -55,12 +55,12 @@ constexpr int    kMaxMul   = 32;
 
 // ---- 4 个 cut 配置 ----
 const char* kCutMacros[4] = {
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/H_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/He_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Li_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Be_cut.C"
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/H_500_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/He_500_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Li_500_cut.C",
+    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Be_500_cut.C"
 };
-const char* kCutNames[4] = { "H_cut", "He_cut", "Li_cut", "Be_cut" };
+const char* kCutNames[4] = { "H_500_cut", "He_500_cut", "Li_500_cut", "Be_500_cut" };
 const int   kCutColors[4] = { kBlack, kRed, kBlue, kGreen + 2 };
 
 struct EventAnalysis {
@@ -104,28 +104,41 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
         D[k] = (sumBack - sumFront) / (double)W;
     }
 
+    int D_max = 0;
+    int k_max = 0;
+    for (int k = 0; k <= kMax; ++k)
+    {
+        if(D[k] > D_max) 
+        {
+            D_max = D[k];
+            k_max = k;
+        }
+    }
+
     int k1_raw = -1;
     for (int k = 0; k <= kMax; ++k) {
-        if (D[k] >= kDiffThreshold) { k1_raw = k; break; }
+        if (D[k] >= D_max/20) { k1_raw = k; break; }
     }
     if (k1_raw < 0) return a;
 
     int k2_raw = k1_raw;
     for (int k = k1_raw + 1; k <= kMax; ++k) {
-        if (D[k] < 0) { k2_raw = k; break; }
+        if (D[k] < D_max/20) { k2_raw = k; break; }
     }
 
-    // 堆积检测
-    for (int k = k2_raw + 1; k <= kMax; ++k) {
-        if (D[k] >= kDiffThreshold) {
-            a.pileup = true;
-            a.valid  = false;
-            return a;
-        }
-    }
+    // // 堆积检测
+    // for (int k = k2_raw + 1; k <= kMax; ++k) {
+    //     if (D[k] >= kDiffThreshold) {
+    //         a.pileup = true;
+    //         a.valid  = false;
+    //         return a;
+    //     }
+    // }
 
     int k1 = k1_raw + 2 * W;
-    int k2 = k2_raw + 1 * W;
+    int k2 = k2_raw + 2 * W;
+    // int k2 = k_max + 1 * W;
+
     if (k1 >= len) k1 = len - 1;
     if (k2 >= len) k2 = len - 1;
     if (k2 < k1) k2 = k1;
@@ -133,11 +146,11 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     double rise = (double)(k2 - k1);
 
     double Q1 = 0.0;
-    for (int i = k1; i <= k2; ++i)
+    for (int i = k1; i <= k2+2*rise; ++i)
         Q1 += (double)samples[i] - baseline;
 
     double Q2 = 0.0;
-    for (int i = k2+1; i < len; ++i)
+    for (int i = 0; i < len; ++i)
         Q2 += (double)samples[i] - baseline;
 
     int q2Lo = k2;
@@ -188,8 +201,8 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
     TChain *gChain = new TChain("tree");
 
     {
-        chain->Add(TString::Format("%s/out0318_0319_d2.root", baseDir));
-        gChain->Add(TString::Format("%s/out0318_0319_gagg.root", baseDir));
+        chain->Add(TString::Format("%s/out0323_0324_d2.root", baseDir));
+        gChain->Add(TString::Format("%s/out0323_0324_gagg.root", baseDir));
     }
     chain->AddFriend(gChain, "gagg");
 
@@ -281,12 +294,12 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
     // ---- 全量计算分析图（总谱） ----
     TH2D *hRise = new TH2D("hRise",
         "Rise time vs Energy;Energy (ADC);Rise time (samples)",
-        1000, 0, 20000, 200, 0, 200);
+        1000, 0, 30000, 500, 0, 500);
     hRise->SetDirectory(0);
 
     TH2D *hRatio = new TH2D("hRatio",
         "1 - Q1/Q2 vs Energy;Energy (ADC);1 - Q1/Q2",
-        1000, 0, 20000, 1000, 0.85, 1.05);
+        1000, 0, 30000, 1000, 0.75, 1.05);
     hRatio->SetDirectory(0);
 
     TH2D *hQ2Q3 = new TH2D("hQ2Q3",
@@ -301,12 +314,12 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
 
     TH2D *hCut = new TH2D("hCut",
         "d2.e[0] vs gagg.energy;gagg.energy;d2.e[0]",
-        500, 0, 15000, 500, 0, 15000);
+        500, 0, 30000, 500, 0, 15000);
     hCut->SetDirectory(0);
 
     TH2D *hCutAll = new TH2D("hCutAll",
         "gagg.energy vs d2.energy[0] (all selected);gagg.energy (ADC);d2.energy[0] (ADC)",
-        1000, 0, 20000, 1000, 0, 50000);
+        1000, 0, 30000, 1000, 0, 50000);
     hCutAll->SetDirectory(0);
 
     std::vector<EventAnalysis> anaAll(goodEntries.size());
@@ -520,7 +533,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
             thr->Draw("SAME");
             if (a.valid) {
                 int k1raw = a.k1 - 2 * W;
-                int k2raw = a.k2 - 1 * W;
+                int k2raw = a.k2 - 2 * W;
                 if (k1raw >= 0 && k1raw <= kMax) {
                     TLine *l1 = new TLine(k1raw, -1e6, k1raw, 1e6);
                     l1->SetLineColor(kOrange + 2);
@@ -581,8 +594,8 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
                     grRiseCut[cidx]->Draw("AP");
                     grRiseCut[cidx]->SetTitle("Rise time vs Energy (by cut);Energy (ADC);Rise time (samples)");
                     grRiseCut[cidx]->SetMinimum(0.0);
-                    grRiseCut[cidx]->SetMaximum(150.0);
-                    grRiseCut[cidx]->GetXaxis()->SetLimits(0.0, 15000.0);
+                    grRiseCut[cidx]->SetMaximum(500.0);
+                    grRiseCut[cidx]->GetXaxis()->SetLimits(0.0, 25000.0);
                     first1 = false;
                 } else {
                     grRiseCut[cidx]->Draw("P SAME");
@@ -605,7 +618,7 @@ void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
                     grRatioCut[cidx]->Draw("AP");
                     grRatioCut[cidx]->SetTitle("1 - Q1/Q2 vs Energy (by cut);Energy (ADC);1 - Q1/Q2");
                     first2 = false;
-                    grRatioCut[cidx]->GetXaxis()->SetLimits(0.0, 15000.0);
+                    grRatioCut[cidx]->GetXaxis()->SetLimits(0.0, 25000.0);
                 } else {
                     grRatioCut[cidx]->Draw("P SAME");
                 }
