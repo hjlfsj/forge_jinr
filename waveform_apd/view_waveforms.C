@@ -44,7 +44,7 @@
 #include "TROOT.h"
 #include "TSystem.h"
 
-constexpr int    W               = 45;
+constexpr int    W               = 50;
 constexpr double kDiffThreshold  = 10.0;
 constexpr int    kMaxSamples     = 5000;
 constexpr int    kBasePoints     = 50;
@@ -55,10 +55,10 @@ constexpr int    kMaxMul   = 32;
 
 // ---- 4 个 cut 配置 ----
 const char* kCutMacros[4] = {
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/H_500_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/He_500_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Li_500_cut.C",
-    "/home/jinrdaq/jinr_ana/forge_jinr/Cut/Be_500_cut.C"
+    "/mnt/d/ubuntu_codes/jinr/forge_jinr/Cut/H_500_cut.C",
+    "/mnt/d/ubuntu_codes/jinr/forge_jinr/Cut/He_500_cut.C",
+    "/mnt/d/ubuntu_codes/jinr/forge_jinr/Cut/Li_500_cut.C",
+    "/mnt/d/ubuntu_codes/jinr/forge_jinr/Cut/Be_500_cut.C"
 };
 const char* kCutNames[4] = { "H_500_cut", "He_500_cut", "Li_500_cut", "Be_500_cut" };
 const int   kCutColors[4] = { kBlack, kRed, kBlue, kGreen + 2 };
@@ -136,7 +136,7 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     // }
 
     int k1 = k1_raw + 2 * W;
-    int k2 = k2_raw + 2 * W;
+    int k2 = k2_raw + 2 * W ;
     // int k2 = k_max + 1 * W;
 
     if (k1 >= len) k1 = len - 1;
@@ -146,11 +146,11 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     double rise = (double)(k2 - k1);
 
     double Q1 = 0.0;
-    for (int i = k1; i <= k2+2*rise; ++i)
+    for (int i = k2; i <= k2+80; ++i)
         Q1 += (double)samples[i] - baseline;
 
     double Q2 = 0.0;
-    for (int i = 0; i < len; ++i)
+    for (int i = k2; i <= k2+700; ++i)
         Q2 += (double)samples[i] - baseline;
 
     int q2Lo = k2;
@@ -181,7 +181,7 @@ EventAnalysis analyze_event(const UShort_t* samples, int len)
     return a;
 }
 
-void view_waveforms(const char* baseDir = "/home/jinrdaq/root_data/exp/PSD",
+void view_waveforms(const char* baseDir = "/mnt/d/ubuntu_codes/jinr/data/PSD",
                     int runLo = 158, int runHi = 173)
 {
     // ---- 加载 4 个 cut ----
