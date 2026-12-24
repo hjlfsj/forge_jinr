@@ -49,80 +49,39 @@ void DecodeT0CsIWithTrace(
 	}
 	size_t last_percentage = 0;
 
+	std::unique_ptr<forgerib::RawReader> reader(
+		new forgerib::RawReader(raw_path, raw_prefix, run, 0, 5, 100)
+	);
+	forgerib::DecodeEvent event;
+	event.used = true;
+	forgerib::DecodeTraces traces;
 
-	std::unique_ptr<forgerib::RawReader> readers[2] = {
-		std::make_unique<forgerib::RawReader>(raw_path, raw_prefix, run, 2, 5, 100),
-		std::make_unique<forgerib::RawReader>(raw_path, raw_prefix, run, 2, 6, 100)
-	};
-	forgerib::DecodeEvent event[2];   // include energy, time, index
-	event[0].used = event[1].used = true;
-	forgerib::DecodeTraces traces[2];  // only include trace samples
-
-
-	size_t total_bytes = readers[0]->FileSize() + readers[1]->FileSize();
+	size_t total_bytes = reader->FileSize();
 	size_t bytes = 0;
-	bool finish[2] = {false, false};
 	while (bytes < total_bytes) {
-		if (report && bytes*100lu/total_bytes > last_percentage) {
+		if (report && bytes * 100lu / total_bytes > last_percentage) {
 			last_percentage = bytes * 100 / total_bytes;
 			printf("\b\b\b\b%3lu%%", last_percentage);
 			fflush(stdout);
 		}
 
-		for (int i = 0; i < 2; ++i) {
-			if (finish[i]) continue;
-			if (!event[i].used) continue;
-			int b = readers[i]->Read(event+i, nullptr, nullptr, nullptr, traces+i); //read raw event
-			if (b >= 16) bytes += b;
-			else if (b == 0) finish[i] = true;
-		}
-		if (finish[0] && finish[1]) break;
+		int b = reader->Read(&event, nullptr, nullptr, nullptr, &traces);
+		if (b >= 16) bytes += b;
+		else break;
 
-		if (finish[0]) {
-			event[1].used = true;
-			if (event[1].channel > 5) continue;
-			csi.index = 19 - event[1].channel;
-			if (event[1].channel == 5) csi.index = 29;
-			csi.energy = event[1].energy;
-			csi.time = event[1].time;
-			csi.cv = event[1].cfd_valid;
-			csi.length = traces[1].length;
-			for (int i=0; i< csi.length; i++) {csi.samples[i] = traces[1].samples[i];}
-			csi.out_of_range = traces[1].out_of_range;
-		} else if (finish[1]) {
-			event[0].used = true;
-			if (event[0].channel == 6) continue;
-			csi.index = 35 - event[0].channel;
-			csi.energy = event[0].energy;
-			csi.time = event[0].time;
-			csi.cv = event[0].cfd_valid;
-			csi.length = traces[0].length;
-			for (int i=0; i< csi.length; i++) {csi.samples[i] = traces[0].samples[i];}
-			csi.out_of_range = traces[0].out_of_range;
-		} else {
-			if (event[0].timestamp <= event[1].timestamp) {
-				event[0].used = true;
-				if (event[0].channel == 6) continue;
-				csi.index = 35 - event[0].channel;
-				csi.energy = event[0].energy;
-				csi.time = event[0].time;
-				csi.cv = event[0].cfd_valid;
-				csi.length = traces[0].length;
-				for (int i=0; i< csi.length; i++) {csi.samples[i] = traces[0].samples[i];}
-				csi.out_of_range = traces[0].out_of_range;
-			} else {
-				event[1].used = true;
-				if (event[1].channel > 5) continue;
-				csi.index = 19 - event[1].channel;
-				if (event[1].channel == 5) csi.index = 29;
-				csi.energy = event[1].energy;
-				csi.time = event[1].time;
-				csi.cv = event[1].cfd_valid;
-				csi.length = traces[1].length;
-				for (int i=0; i< csi.length; i++) {csi.samples[i] = traces[1].samples[i];}
-				csi.out_of_range = traces[1].out_of_range;
-			}
+		if (event.channel != 6 && event.channel != 7 && event.channel != 8)
+			continue;
+
+		csi.index = event.channel;
+		csi.energy = event.energy;
+		csi.time = event.time;
+		csi.cv = event.cfd_valid;
+		csi.length = traces.length;
+		for (int i = 0; i < csi.length; i++) {
+			csi.samples[i] = traces.samples[i];
 		}
+		csi.out_of_range = traces.out_of_range;
+
 		opt.Fill();
 	}
 	if (report) printf("\b\b\b\b100%%\n");
@@ -167,8 +126,8 @@ int main(int argc, char **argv) {
 	);
 
 	DecodeT0CsIWithTrace(
-		config.paths.raw_xia2.c_str(),
-		config.prefix.raw_xia2.c_str(),
+		config.paths.raw_xia0.c_str(),
+		config.prefix.raw_xia0.c_str(),
 		output_dir.c_str(),
 		run,
 		true

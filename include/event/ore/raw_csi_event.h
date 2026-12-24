@@ -22,7 +22,7 @@ struct RawCsi_trace_Event
 	double time;
 	bool cv;
 	int length;
-	uint16_t samples[1000];
+	uint16_t samples[4000];
 	bool out_of_range;
 };
 

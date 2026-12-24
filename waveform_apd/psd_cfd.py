@@ -80,8 +80,8 @@ CUT_NAMES = ["H_500_cut", "He_500_cut", "Li_500_cut"]
 # CUT_NAMES = ["H_cut", "He_cut", "Li_cut", "Be_cut"]
 CUT_COLORS = [ROOT.kBlack, ROOT.kRed, ROOT.kBlue, ROOT.kGreen + 2]
 
-D2_FILE = "out0341_0342_d2.root"
-GAGG_FILE = "out0341_0342_gagg.root"
+D2_FILE = "out0341_0353_d2.root"
+GAGG_FILE = "out0341_0353_gagg.root"
 
 # D2_FILE = "out0318_0319_d2.root"
 # GAGG_FILE = "out0318_0319_gagg.root"
