@@ -5,21 +5,22 @@ psd_cfd.py — GAGG 脉冲波形 PSD：上升时间法 + CFD 门控积分法，�
 
 与 psd.py 结构一致，分析流程按约定做如下调整：
   1) 基线：前 N_BASELINE 个采样平均；
-  2) 轻度平滑：对基线扣除后波形做 5 点中心移动平均（仅用于定时/找峰）；
-  3) 峰定位：先取平滑波形 argmax 得整数峰位 k，再在 [k-PEAK_FIT_HALF, k+PEAK_FIT_HALF]
-     上做自然三次样条，解析求亚采样峰值 t_peak / A_max；
-  4) 上升时间：在峰前上升沿找 10% / 90% 幅度过阈点（线性插值），rise_time = (t90-t10)*2 ns；
-  5) CFD 定时：阈值 T_cfd = f*A_max（f=0.2），峰前上升沿找过阈点 t_cfd（线性插值）；
-  6) 浮点窗积分（用未平滑、基线扣除后波形）：
+  2) 峰定位：直接在基线扣除后的原波形上 argmax 得整数峰位 k，再在
+     [k-PEAK_FIT_HALF, k+PEAK_FIT_HALF] 上做二次多项式拟合，解析求亚采样峰值 t_peak / A_max；
+  3) 上升时间：在峰前上升沿找 10% / 90% 幅度过阈点（线性插值定位 +
+     前后 10 点二次多项式拟合精化），rise_time = (t90-t10)*2 ns；
+  4) CFD 定时：阈值 T_cfd = f*A_max（f=0.2），峰前上升沿找过阈点 t_cfd（同上精化）；
+  5) 浮点窗积分（用基线扣除后原波形）：
         Q_fast = [t_cfd, t_cfd+D_FAST]，Q_slow = [t_cfd+D_FAST, t_cfd+D_SLOW]；
-  7) PID = 1 - Q_fast/(Q_fast+Q_slow) = Q_slow/(Q_fast+Q_slow)。
+  6) PID = 1 - Q_fast/(Q_fast+Q_slow) = Q_slow/(Q_fast+Q_slow)。
 
 画布：
-  c1（2×2）：左上=所有事件波形 TH2D，右上=所有事件平滑波形 TH2D，
+  c1（2×2）：左上=所有事件波形 TH2D，右上=所有事件基线扣除波形 TH2D，
             左下=上升时间 vs 能量，右下=PID vs 能量；
-  c2（2×2）：左上=单个事件波形，右上=单个事件平滑波形，
+  c2（2×2）：左上=单个事件波形，右上=单个事件基线扣除波形，
             左下=上升时间 vs 能量（4 cut TGraph），右下=PID vs 能量（4 cut TGraph）；
-  c3（2×1，新增）：左=PID vs 能量（4 cut TGraph），右=PID vs 上升时间（4 cut TGraph）。
+  c3（2×2）：左上=PID vs 能量（cut TGraph），右上=PID vs 上升时间（cut TGraph），
+            左下=所有事件粒子鉴别图 (gagg.e, d2.e)，右下=cut 内事件粒子鉴别图 (gagg.e, d2.e)。
 
 交互：回车=下一个，p=上一个，q=退出，数字=跳到指定有效事件序号。
 
@@ -53,12 +54,12 @@ ROOT.gStyle.SetOptStat(0)
 # ---------------------------------------------------------------------------
 SAMPLE_NS = 2.0          # 采样间隔 (ns)
 N_BASELINE = 300         # 基线：前 N 个采样平均
-MA_W = 5                 # 移动平均窗宽（5 点中心平均，仅用于定时/找峰）
 
-RISE_LOW_FRAC = 0.05    # 上升时间下限（峰值比例）
-RISE_HIGH_FRAC = 0.60    # 上升时间上限（峰值比例）
-CFD_FRAC = 0.90        # CFD 恒定比例（写死）0.05效果不错
-PEAK_FIT_HALF = 200      # 三次样条拟合半宽（峰位 ± 该值）
+RISE_LOW_FRAC = 0.10    # 上升时间下限（峰值比例）
+RISE_HIGH_FRAC = 0.80    # 上升时间上限（峰值比例）
+CFD_FRAC = 0.20   # CFD 恒定比例（写死）0.05效果不错
+PEAK_FIT_HALF = 100      # 二次多项式拟合半宽（峰位 ± 该值）
+CROSS_FIT_HALF = 10      # 过阈精化：插值结果前后各取 10 点做二次多项式拟合
 
 D_FAST = 150              # 快积分窗宽（点 = 100 ns）
 D_SLOW = 350             # 慢积分窗终点（点 = 500 ns）
@@ -71,6 +72,7 @@ ENERGY_MAX = 30000.0     # 能量轴上限 (ADC)
 RISE_MAX_NS = 500.0      # 上升时间轴上限 (ns)
 PID_MIN = 0.0            # PID 轴下限
 PID_MAX = 1.0            # PID 轴上限
+D2_MAX = 50000.0         # d2 能量轴上限 (ADC)
 WAVE_XMAX = 4000.0       # 波形 x 轴上限（采样序号）
 WAVE_YMAX = 9000.0       # 波形 y 轴上限 (ADC)
 
@@ -80,8 +82,8 @@ CUT_NAMES = ["H_500_cut", "He_500_cut", "Li_500_cut"]
 # CUT_NAMES = ["H_cut", "He_cut", "Li_cut", "Be_cut"]
 CUT_COLORS = [ROOT.kBlack, ROOT.kRed, ROOT.kBlue, ROOT.kGreen + 2]
 
-D2_FILE = "out0341_0353_d2.root"
-GAGG_FILE = "out0341_0353_gagg.root"
+D2_FILE = "out0341_0341_d2.root"
+GAGG_FILE = "out0341_0341_gagg.root"
 
 # D2_FILE = "out0318_0319_d2.root"
 # GAGG_FILE = "out0318_0319_gagg.root"
@@ -116,40 +118,11 @@ def load_cut(name, path):
 # ---------------------------------------------------------------------------
 # 波形分析核心
 # ---------------------------------------------------------------------------
-def moving_average(x, w):
-    """中心滑动平均（边缘复制填充，输出长度不变）。"""
-    if w <= 1:
-        return x
-    kernel = np.ones(w) / w
-    pad = w // 2
-    xp = np.pad(x, pad, mode="edge")
-    return np.convolve(xp, kernel, mode="valid")
-
-
-def _thomas(lower, diag, upper, rhs):
-    """求解三对角线性方程组（Thomas 算法）。"""
-    n = len(rhs)
-    c = np.zeros(n - 1)
-    d = np.zeros(n)
-    c[0] = upper[0] / diag[0]
-    d[0] = rhs[0] / diag[0]
-    for i in range(1, n):
-        denom = diag[i] - lower[i - 1] * c[i - 1]
-        d[i] = (rhs[i] - lower[i - 1] * d[i - 1]) / denom
-        if i < n - 1:
-            c[i] = upper[i] / denom
-    x = np.zeros(n)
-    x[n - 1] = d[n - 1]
-    for i in range(n - 2, -1, -1):
-        x[i] = d[i] - c[i] * x[i + 1]
-    return x
-
-
-def cubic_spline_peak(xs, ys):
+def quad_poly_peak(xs, ys):
     """
-    对 (xs, ys) 做自然三次样条，解析求亚采样峰值。
+    对 (xs, ys) 做二次多项式最小二乘拟合，解析求亚采样峰值。
 
-    返回 (x_peak, y_peak)。节点数 < 3 时退化为 argmax。
+    返回 (x_peak, y_peak)。数据点 < 3 时退化为 argmax。
     """
     xs = np.asarray(xs, dtype=np.float64)
     ys = np.asarray(ys, dtype=np.float64)
@@ -158,82 +131,85 @@ def cubic_spline_peak(xs, ys):
         i = int(np.argmax(ys))
         return float(xs[i]), float(ys[i])
 
-    h = np.diff(xs)
-    if np.any(h <= 0):
-        i = int(np.argmax(ys))
-        return float(xs[i]), float(ys[i])
+    # 二次多项式最小二乘：p(x) = a2*x^2 + a1*x + a0
+    a2, a1, a0 = np.polyfit(xs, ys, 2)
 
-    # 自然三次样条三对角系统（二阶导 m，端点 m=0）
-    lower = np.zeros(n - 1)
-    diag = np.zeros(n)
-    upper = np.zeros(n - 1)
-    rhs = np.zeros(n)
-    diag[0] = 1.0
-    upper[0] = 0.0
-    rhs[0] = 0.0
-    for i in range(1, n - 1):
-        lower[i - 1] = h[i - 1]
-        diag[i] = 2.0 * (h[i - 1] + h[i])
-        upper[i] = h[i]
-        rhs[i] = 6.0 * ((ys[i + 1] - ys[i]) / h[i] - (ys[i] - ys[i - 1]) / h[i - 1])
-    diag[n - 1] = 1.0
-    lower[n - 2] = 0.0
-    rhs[n - 1] = 0.0
+    def poly(x):
+        return (a2 * x + a1) * x + a0
 
-    m = _thomas(lower, diag, upper, rhs)
+    # 全局极大：端点 + 顶点（p'(x)=0，且二阶导 2*a2 < 0 取极大值）
+    x_min = float(xs[0])
+    x_max = float(xs[-1])
+    best_x = x_min
+    best_y = float(poly(x_min))
+    y_last = float(poly(x_max))
+    if y_last > best_y:
+        best_x = x_max
+        best_y = y_last
 
-    # 各段系数：S_i(dx) = a + b*dx + c*dx^2 + d*dx^3，dx = x - xs[i]
-    a = ys[:-1].copy()
-    b = (ys[1:] - ys[:-1]) / h - h * (2.0 * m[:-1] + m[1:]) / 6.0
-    c = m[:-1] / 2.0
-    d = (m[1:] - m[:-1]) / (6.0 * h)
-
-    # 全局极大：端点 + 各段解析极大（一阶导=0 且二阶导<0）
-    best_x = float(xs[0])
-    best_y = float(ys[0])
-    if ys[-1] > best_y:
-        best_x = float(xs[-1])
-        best_y = float(ys[-1])
-
-    for i in range(n - 1):
-        bb = b[i]
-        cc = c[i]
-        dd = d[i]
-        seg_h = h[i]
-        cands = []
-        if abs(dd) > 1e-14:
-            disc = (2.0 * cc) ** 2 - 4.0 * 3.0 * dd * bb
-            if disc >= 0.0:
-                sq = math.sqrt(disc)
-                for dx in ((-2.0 * cc + sq) / (6.0 * dd), (-2.0 * cc - sq) / (6.0 * dd)):
-                    if 0.0 <= dx <= seg_h:
-                        cands.append(dx)
-        elif abs(cc) > 1e-14:
-            dx = -bb / (2.0 * cc)
-            if 0.0 <= dx <= seg_h:
-                cands.append(dx)
-        for dx in cands:
-            if 2.0 * cc + 6.0 * dd * dx > 0.0:  # 仅保留极大值
-                continue
-            yv = a[i] + bb * dx + cc * dx * dx + dd * dx * dx * dx
+    if abs(a2) > 1e-14:
+        xv = -a1 / (2.0 * a2)
+        if x_min <= xv <= x_max and a2 < 0.0:  # 仅保留极大值
+            yv = float(poly(xv))
             if yv > best_y:
-                best_y = float(yv)
-                best_x = float(xs[i] + dx)
+                best_x = xv
+                best_y = yv
 
     return best_x, best_y
 
 
-def find_crossing(sm, target, i_from):
+def find_crossing(sig, target, i_from):
     """从 i_from 向下（向前）找上升沿上越过 target 的位置，线性插值。"""
-    i = min(int(math.floor(i_from)), sm.size - 1)
+    i = min(int(math.floor(i_from)), sig.size - 1)
     for j in range(i, 0, -1):
-        if sm[j - 1] < target <= sm[j]:
-            y0, y1 = sm[j - 1], sm[j]
+        if sig[j - 1] < target <= sig[j]:
+            y0, y1 = sig[j - 1], sig[j]
             frac = (target - y0) / (y1 - y0) if y1 != y0 else 0.0
             return (j - 1) + frac
-    if sm[0] >= target:
+    if sig[0] >= target:
         return 0.0
     return None
+
+
+def refine_crossing(sig, target, x_approx):
+    """
+    以线性插值结果 x_approx 为中心，前后各取 CROSS_FIT_HALF 点做二次多项式拟合，
+    解 p(x)=target 求精确过阈位置。
+
+    返回精确过阈位置；无法拟合/无有效根时回退到 x_approx。
+    """
+    if x_approx is None:
+        return None
+    n = sig.size
+    i0 = int(math.floor(x_approx))
+    lo = max(0, i0 - CROSS_FIT_HALF)
+    hi = min(n - 1, i0 + CROSS_FIT_HALF)
+    if hi - lo + 1 < 3:
+        return x_approx
+
+    xs = np.arange(lo, hi + 1, dtype=np.float64)
+    ys = sig[lo:hi + 1]
+    a2, a1, a0 = np.polyfit(xs, ys, 2)
+
+    # 解二次方程 a2*x^2 + a1*x + (a0 - target) = 0
+    c = a0 - target
+    best = None
+    best_d = None
+    if abs(a2) > 1e-14:
+        disc = a1 * a1 - 4.0 * a2 * c
+        if disc >= 0.0:
+            sq = math.sqrt(disc)
+            for xr in ((-a1 + sq) / (2.0 * a2), (-a1 - sq) / (2.0 * a2)):
+                if lo <= xr <= hi:
+                    d = abs(xr - x_approx)
+                    if best_d is None or d < best_d:
+                        best_d = d
+                        best = xr
+    elif abs(a1) > 1e-14:
+        xr = -c / a1
+        if lo <= xr <= hi:
+            best = xr
+    return best if best is not None else x_approx
 
 
 def window_integral(w, t_start, t_end):
@@ -262,43 +238,46 @@ def analyze_event(samples):
 
     步骤：
       1. 基线：前 N_BASELINE 个采样平均；
-      2. 先扣基线，再做 5 点移动平均（仅定时），取 argmax 得整数峰位 k；
-      3. [k-PEAK_FIT_HALF, k+PEAK_FIT_HALF] 三次样条 → 亚采样峰 t_peak / A_max；
-      4. 峰前 10%/90% 过阈（线性插值）→ rise_time = (t90-t10)*2 ns；
-      5. CFD 过阈 t_cfd = f*A_max 在峰前的过阈点；
-      6. 浮点窗积分（未平滑波形）：Q_fast=[t_cfd, t_cfd+D_FAST]，
+      2. 扣基线得原波形 sig，argmax 得整数峰位 k（不做移动平均）；
+      3. [k-PEAK_FIT_HALF, k+PEAK_FIT_HALF] 二次多项式拟合 → 亚采样峰 t_peak / A_max；
+      4. 峰前 10%/90% 过阈（线性插值定位 + 前后 10 点二次多项式拟合精化）
+         → rise_time = (t90-t10)*2 ns；
+      5. CFD 过阈 t_cfd = f*A_max 在峰前的过阈点（同上精化）；
+      6. 浮点窗积分（未平滑、基线扣除后波形）：Q_fast=[t_cfd, t_cfd+D_FAST]，
          Q_slow=[t_cfd+D_FAST, t_cfd+D_SLOW]；
       7. PID = 1 - Q_fast/(Q_fast+Q_slow)。
     """
     x = np.asarray(samples, dtype=np.float64)
     n = x.size
-    if n < MA_W + 2:
+    if n < 3:
         return None
 
     nbase = min(N_BASELINE, n)
     baseline = float(x[:nbase].mean())
     sig = x - baseline
-    sm = moving_average(sig, MA_W)
 
-    k = int(np.argmax(sm))
-    if k <= 0 or sm[k] <= 0.0:
+    k = int(np.argmax(sig))
+    if k <= 0 or sig[k] <= 0.0:
         return None
 
     lo = max(0, k - PEAK_FIT_HALF)
     hi = min(n - 1, k + PEAK_FIT_HALF)
     xs_fit = np.arange(lo, hi + 1, dtype=np.float64)
-    ys_fit = sm[lo:hi + 1]
-    t_peak, peak_amp = cubic_spline_peak(xs_fit, ys_fit)
+    ys_fit = sig[lo:hi + 1]
+    t_peak, peak_amp = quad_poly_peak(xs_fit, ys_fit)
     if peak_amp <= 0.0:
         return None
 
-    t10 = find_crossing(sm, RISE_LOW_FRAC * peak_amp, t_peak)
-    t90 = find_crossing(sm, RISE_HIGH_FRAC * peak_amp, t_peak)
+    t10 = refine_crossing(sig, RISE_LOW_FRAC * peak_amp,
+                          find_crossing(sig, RISE_LOW_FRAC * peak_amp, t_peak))
+    t90 = refine_crossing(sig, RISE_HIGH_FRAC * peak_amp,
+                          find_crossing(sig, RISE_HIGH_FRAC * peak_amp, t_peak))
     if t10 is None or t90 is None or t90 <= t10:
         return None
     rise_ns = (t90 - t10) * SAMPLE_NS
 
-    t_cfd = find_crossing(sm, CFD_FRAC * peak_amp, t_peak)
+    t_cfd = refine_crossing(sig, CFD_FRAC * peak_amp,
+                            find_crossing(sig, CFD_FRAC * peak_amp, t_peak))
     if t_cfd is None:
         return None
 
@@ -312,7 +291,7 @@ def analyze_event(samples):
     return {
         "n": n,
         "baseline": baseline,
-        "sm": sm,
+        "sig": sig,
         "k": k,
         "t_peak": t_peak,
         "peak_amp": peak_amp,
@@ -396,10 +375,10 @@ def main():
                          1000, 0, WAVE_XMAX, 1000, 0, WAVE_YMAX)
     hWaveAll.SetDirectory(0)
 
-    hSmoothAll = ROOT.TH2D("hSmoothAll",
-                           "All events moving-average (baseline-subtracted);Sample index;ADC",
-                           1000, 0, WAVE_XMAX, 1000, 0, WAVE_YMAX)
-    hSmoothAll.SetDirectory(0)
+    hSigAll = ROOT.TH2D("hSigAll",
+                        "All events baseline-subtracted waveform;Sample index;ADC",
+                        1000, 0, WAVE_XMAX, 1000, 0, WAVE_YMAX)
+    hSigAll.SetDirectory(0)
 
     hRise = ROOT.TH2D("hRise",
                       "Rise time vs Energy;Energy (ADC);Rise time (ns)",
@@ -410,6 +389,16 @@ def main():
                      "PID vs Energy;Energy (ADC);PID = 1 - Q_fast/(Q_fast+Q_slow)",
                      1000, 0, ENERGY_MAX, 1000, PID_MIN, PID_MAX)
     hPid.SetDirectory(0)
+
+    hPidAll = ROOT.TH2D("hPidAll",
+                        "Particle ID (all events);GAGG energy (ADC);D2 energy (ADC)",
+                        1000, 0, ENERGY_MAX, 1000, 0, D2_MAX)
+    hPidAll.SetDirectory(0)
+
+    hPidCut = ROOT.TH2D("hPidCut",
+                        "Particle ID (in cut);GAGG energy (ADC);D2 energy (ADC)",
+                        1000, 0, ENERGY_MAX, 1000, 0, D2_MAX)
+    hPidCut.SetDirectory(0)
 
     # ---- 按 cut 分组的 TGraph 数据 ----
     cut_x = [[] for _ in CUT_NAMES]
@@ -475,6 +464,11 @@ def main():
         hRise.Fill(g_en, res["rise_ns"])
         hPid.Fill(g_en, res["pid"])
 
+        # 粒子鉴别图（所有事件 / cut 内事件）
+        hPidAll.Fill(g_en, d2_e0)
+        if cidx >= 0:
+            hPidCut.Fill(g_en, d2_e0)
+
         # 按 cut 分组
         if cidx >= 0:
             cut_x[cidx].append(g_en)
@@ -485,7 +479,7 @@ def main():
         if n_wave_filled < N_SAMPLE_WAVE:
             for j in range(res["n"]):
                 hWaveAll.Fill(j, samples[j])
-                hSmoothAll.Fill(j, res["sm"][j])
+                hSigAll.Fill(j, res["sig"][j])
             n_wave_filled += 1
 
         if (i + 1) % report_every == 0:
@@ -524,8 +518,8 @@ def main():
     c1.Divide(2, 2)
     c2 = ROOT.TCanvas("c2", "Single event + cut graphs", 1200, 900)
     c2.Divide(2, 2)
-    c3 = ROOT.TCanvas("c3", "PID vs energy / rise time (by cut)", 1200, 900)
-    c3.Divide(2, 1)
+    c3 = ROOT.TCanvas("c3", "PID + particle ID", 1200, 900)
+    c3.Divide(2, 2)
 
     # 单个事件波形图
     gWave = ROOT.TGraph()
@@ -533,10 +527,10 @@ def main():
     gWave.SetLineColor(ROOT.kBlue)
     gWave.SetLineWidth(1)
 
-    gSmooth = ROOT.TGraph()
-    gSmooth.SetName("gSmooth")
-    gSmooth.SetLineColor(ROOT.kRed)
-    gSmooth.SetLineWidth(1)
+    gSig = ROOT.TGraph()
+    gSig.SetName("gSig")
+    gSig.SetLineColor(ROOT.kRed)
+    gSig.SetLineWidth(1)
 
     # 当前事件在关联图中的标记
     mRise1 = ROOT.TMarker(0, 0, 29)
@@ -616,11 +610,11 @@ def main():
             f"(raw {raw_entry}, num={d2.num}, E_gagg={a['energy']:.0f}, "
             f"E_d2={a['d2e0']:.1f});Sample index;ADC")
 
-        gSmooth.Set(0)
+        gSig.Set(0)
         for j in range(res["n"]):
-            gSmooth.SetPoint(gSmooth.GetN(), j, res["sm"][j])
-        gSmooth.SetTitle(
-            f"Moving average (MA_W={MA_W}, baseline-subtracted);Sample index;ADC")
+            gSig.SetPoint(gSig.GetN(), j, res["sig"][j])
+        gSig.SetTitle(
+            "Baseline-subtracted waveform;Sample index;ADC")
 
         # 当前事件在关联图中的坐标
         mRise1.SetX(a["energy"]); mRise1.SetY(a["rise_ns"])
@@ -637,7 +631,7 @@ def main():
 
         c1.cd(2)
         c1.GetPad(2).SetGrid()
-        hSmoothAll.Draw("COLZ")
+        hSigAll.Draw("COLZ")
 
         c1.cd(3)
         c1.GetPad(3).SetGrid()
@@ -666,7 +660,7 @@ def main():
 
         c2.cd(2)
         c2.GetPad(2).SetGrid()
-        gSmooth.Draw("AL")
+        gSig.Draw("AL")
         ymin = ROOT.gPad.GetUymin()
         ymax = ROOT.gPad.GetUymax()
         for kk, color, label in [
@@ -715,7 +709,7 @@ def main():
         mPid2.Draw("SAME")
         c2.Update()
 
-        # ================= c3（新增 2×1） =================
+        # ================= c3（2×2） =================
         c3.cd(1)
         c3.GetPad(1).SetGrid()
         first = True
@@ -751,6 +745,14 @@ def main():
                     gr.Draw("P SAME")
         leg4.Draw("SAME")
         mPidR3.Draw("SAME")
+
+        c3.cd(3)
+        c3.GetPad(3).SetGrid()
+        hPidAll.Draw("COLZ")
+
+        c3.cd(4)
+        c3.GetPad(4).SetGrid()
+        hPidCut.Draw("COLZ")
         c3.Update()
 
         # ---- 交互：非阻塞读取命令 ----

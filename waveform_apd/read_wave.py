@@ -20,6 +20,7 @@ read_wave.py — 读取 GAGG 波形，按粒子种类（H/He/Li/Be）分类并�
 import os
 import re
 import sys
+import math
 import select
 import argparse
 
@@ -42,12 +43,23 @@ CUT_NAMES = ["H_500_cut", "He_500_cut", "Li_500_cut", "Be_500_cut"]
 # CUT_NAMES = ["H_cut", "He_cut", "Li_cut", "Be_cut"]
 CUT_COLORS = [ROOT.kBlack, ROOT.kRed, ROOT.kBlue, ROOT.kGreen + 2]
 
-D2_FILE = "out0323_0324_d2.root"
-GAGG_FILE = "out0323_0324_gagg.root"
+D2_FILE = "out0341_0341_d2.root"
+GAGG_FILE = "out0341_0341_gagg.root"
 
 
 # D2_FILE = "out0318_0319_d2.root"
 # GAGG_FILE = "out0318_0319_gagg.root"
+
+
+# ---------------------------------------------------------------------------
+# 峰值拟合参数（直接在基线扣除后的原波形上找峰，无移动平均）
+# ---------------------------------------------------------------------------
+N_BASELINE = 300        # 基线：前 N 个采样平均
+RISE_LOW_FRAC = 0.10    # 上升时间下限（峰值比例）
+RISE_HIGH_FRAC = 0.60   # 上升时间上限（峰值比例）
+CFD_FRAC = 0.90         # CFD 恒定比例
+PEAK_FIT_HALF = 100     # 二次多项式拟合半宽（峰位 ± 该值）
+CROSS_FIT_HALF = 10     # 过阈精化：插值结果前后各取 10 点做二次多项式拟合
 
 # ---------------------------------------------------------------------------
 # Cut 文件解析（解析 TCutG 宏并重建 ROOT.TCutG 对象）
@@ -99,6 +111,205 @@ def draw_empty_frame(title, xmax, ymin, ymax):
     frm.SetMinimum(ymin)
     frm.SetMaximum(ymax)
     return frm
+
+
+# ---------------------------------------------------------------------------
+# 峰值拟合核心（二次多项式最小二乘拟合）
+# ---------------------------------------------------------------------------
+def quad_poly_peak(xs, ys):
+    """
+    对 (xs, ys) 做二次多项式最小二乘拟合，解析求亚采样峰值。
+
+    返回 (x_peak, y_peak)。数据点 < 3 时退化为 argmax。
+    """
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    n = len(xs)
+    if n < 3:
+        i = int(np.argmax(ys))
+        return float(xs[i]), float(ys[i])
+
+    # 二次多项式最小二乘：p(x) = a2*x^2 + a1*x + a0
+    a2, a1, a0 = np.polyfit(xs, ys, 2)
+
+    def poly(x):
+        return (a2 * x + a1) * x + a0
+
+    # 全局极大：端点 + 顶点（p'(x)=0，且二阶导 2*a2 < 0 取极大值）
+    x_min = float(xs[0])
+    x_max = float(xs[-1])
+    best_x = x_min
+    best_y = float(poly(x_min))
+    y_last = float(poly(x_max))
+    if y_last > best_y:
+        best_x = x_max
+        best_y = y_last
+
+    if abs(a2) > 1e-14:
+        xv = -a1 / (2.0 * a2)
+        if x_min <= xv <= x_max and a2 < 0.0:  # 仅保留极大值
+            yv = float(poly(xv))
+            if yv > best_y:
+                best_x = xv
+                best_y = yv
+
+    return best_x, best_y
+
+
+def quad_poly_curve(xs, ys, npts=400):
+    """在 [xs[0], xs[-1]] 上细分辨率求二次多项式拟合曲线（仅用于绘制拟合线）。"""
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    n = len(xs)
+    if n < 3:
+        return xs.copy(), ys.copy()
+    coeff = np.polyfit(xs, ys, 2)
+    xs_eval = np.linspace(xs[0], xs[-1], npts)
+    ys_eval = np.polyval(coeff, xs_eval)
+    return xs_eval, ys_eval
+
+
+def find_crossing(sig, target, i_from):
+    """从 i_from 向下（向前）找上升沿上越过 target 的位置，线性插值。"""
+    i = min(int(math.floor(i_from)), sig.size - 1)
+    for j in range(i, 0, -1):
+        if sig[j - 1] < target <= sig[j]:
+            y0, y1 = sig[j - 1], sig[j]
+            frac = (target - y0) / (y1 - y0) if y1 != y0 else 0.0
+            return (j - 1) + frac
+    if sig[0] >= target:
+        return 0.0
+    return None
+
+
+def refine_crossing(sig, target, x_approx):
+    """
+    以线性插值结果 x_approx 为中心，前后各取 CROSS_FIT_HALF 点做二次多项式拟合，
+    解 p(x)=target 求精确过阈位置。
+
+    返回 (x_refined, fit_x, fit_y)；fit_x/fit_y 为拟合多项式在窗口内的采样点
+    （用于绘制），无法拟合时为 (x_refined, None, None)。
+    """
+    if x_approx is None:
+        return None, None, None
+    n = sig.size
+    i0 = int(math.floor(x_approx))
+    lo = max(0, i0 - CROSS_FIT_HALF)
+    hi = min(n - 1, i0 + CROSS_FIT_HALF)
+    if hi - lo + 1 < 3:
+        return x_approx, None, None
+
+    xs = np.arange(lo, hi + 1, dtype=np.float64)
+    ys = sig[lo:hi + 1]
+    coeff = np.polyfit(xs, ys, 2)
+    a2, a1, a0 = coeff
+
+    # 解二次方程 a2*x^2 + a1*x + (a0 - target) = 0
+    c = a0 - target
+    best = None
+    best_d = None
+    if abs(a2) > 1e-14:
+        disc = a1 * a1 - 4.0 * a2 * c
+        if disc >= 0.0:
+            sq = math.sqrt(disc)
+            for xr in ((-a1 + sq) / (2.0 * a2), (-a1 - sq) / (2.0 * a2)):
+                if lo <= xr <= hi:
+                    d = abs(xr - x_approx)
+                    if best_d is None or d < best_d:
+                        best_d = d
+                        best = xr
+    elif abs(a1) > 1e-14:
+        xr = -c / a1
+        if lo <= xr <= hi:
+            best = xr
+    x_refined = best if best is not None else x_approx
+
+    fit_x = np.linspace(lo, hi, 200)
+    fit_y = np.polyval(coeff, fit_x)
+    return x_refined, fit_x, fit_y
+
+
+def analyze_peak(samples):
+    """
+    单个事件的峰值拟合（直接在基线扣除后的原波形上找峰，不做移动平均）：
+
+      1. 基线：前 N_BASELINE 个采样平均；
+      2. 扣基线得到原波形 sig，argmax 得整数峰位 k；
+      3. [k-PEAK_FIT_HALF, k+PEAK_FIT_HALF] 二次多项式拟合 → 亚采样峰 t_peak / peak_amp；
+      4. 峰前 RISE_LOW/RISE_HIGH/CFD 比例过阈（线性插值定位 + 前后 10 点二次多项式拟合精化）→ t10/t90/t_cfd。
+
+    同时返回二次多项式拟合曲线采样点（fit_x, fit_y）用于绘制。
+    """
+    x = np.asarray(samples, dtype=np.float64)
+    n = x.size
+    if n < 3:
+        return None
+
+    nbase = min(N_BASELINE, n)
+    baseline = float(x[:nbase].mean())
+    sig = x - baseline
+
+    k = int(np.argmax(sig))
+    if k <= 0 or sig[k] <= 0.0:
+        return None
+
+    lo = max(0, k - PEAK_FIT_HALF)
+    hi = min(n - 1, k + PEAK_FIT_HALF)
+    xs_fit = np.arange(lo, hi + 1, dtype=np.float64)
+    ys_fit = sig[lo:hi + 1]
+    t_peak, peak_amp = quad_poly_peak(xs_fit, ys_fit)
+    if peak_amp <= 0.0:
+        return None
+
+    t10, fit10_x, fit10_y = refine_crossing(
+        sig, RISE_LOW_FRAC * peak_amp,
+        find_crossing(sig, RISE_LOW_FRAC * peak_amp, t_peak))
+    t90, fit90_x, fit90_y = refine_crossing(
+        sig, RISE_HIGH_FRAC * peak_amp,
+        find_crossing(sig, RISE_HIGH_FRAC * peak_amp, t_peak))
+    t_cfd, fitcfd_x, fitcfd_y = refine_crossing(
+        sig, CFD_FRAC * peak_amp,
+        find_crossing(sig, CFD_FRAC * peak_amp, t_peak))
+
+    fit_x, fit_y = quad_poly_curve(xs_fit, ys_fit)
+
+    return {
+        "n": n,
+        "baseline": baseline,
+        "sig": sig,
+        "k": k,
+        "t_peak": t_peak,
+        "peak_amp": peak_amp,
+        "t10": t10,
+        "t90": t90,
+        "t_cfd": t_cfd,
+        "fit_x": fit_x,
+        "fit_y": fit_y,
+        "fit10_x": fit10_x,
+        "fit10_y": fit10_y,
+        "fit90_x": fit90_x,
+        "fit90_y": fit90_y,
+        "fitcfd_x": fitcfd_x,
+        "fitcfd_y": fitcfd_y,
+    }
+
+
+def draw_vline(x, ymin, ymax, color, label=None):
+    """在当前 pad 上画一条竖直标注线（可带文字），返回对象列表以保持引用。"""
+    objs = []
+    ln = ROOT.TLine(x, ymin, x, ymax)
+    ln.SetLineColor(color)
+    ln.SetLineWidth(2)
+    ln.Draw("SAME")
+    objs.append(ln)
+    if label is not None:
+        tt = ROOT.TText(x, ymax - 0.06 * (ymax - ymin), label)
+        tt.SetTextColor(color)
+        tt.SetTextSize(0.03)
+        tt.SetTextAlign(12)
+        tt.Draw("SAME")
+        objs.append(tt)
+    return objs
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +370,7 @@ def main():
     # ---- 按粒子种类收集波形 ----
     waves = [[] for _ in CUT_NAMES]   # 每个元素：该粒子的波形列表
     n_inside = [0] * len(CUT_NAMES)
+    scan_waves = []                   # 用于 c3 逐事件扫描：{cidx, entry, g_en, d2_e0, samples}
 
     for i in range(n_total):
         d2.GetEntry(i)
@@ -194,7 +406,15 @@ def main():
         samples = np.asarray(gagg.samples, dtype=np.float64)
         if L < samples.size:
             samples = samples[:L]
-        waves[cidx].append(samples.tolist())
+        samples_list = samples.tolist()
+        waves[cidx].append(samples_list)
+        scan_waves.append({
+            "cidx": cidx,
+            "entry": i,
+            "g_en": g_en,
+            "d2_e0": d2_e0,
+            "samples": samples_list,
+        })
 
     print(f"能量范围 [{args.e1}, {args.e2}] 内各粒子事件数: "
           + ", ".join(f"{CUT_NAMES[c]}={n_inside[c]}" for c in range(len(CUT_NAMES))))
@@ -264,18 +484,166 @@ def main():
 
     c2.Update()
 
-    print("已绘制完成。画布可交互：鼠标左键拖框 zoom，右键 unzoom。")
-    print("按 q 或回车退出。")
+    print("已绘制 c1/c2。")
+    print("c3 将逐事件扫描 cut 内波形：回车=下一个, p=上一个, q=退出, "
+          "数字=跳到指定事件序号。")
 
-    # 手动事件循环：持续处理 ROOT GUI 事件（保证 zoom/unzoom 可用），
-    # 同时非阻塞监听键盘，按 q 或回车退出。
-    while True:
-        ROOT.gSystem.ProcessEvents()
-        r, _, _ = select.select([sys.stdin], [], [], 0.1)
-        if r:
-            ch = sys.stdin.read(1)
-            if ch in ("q", "\n", "\r"):
+    # ================= c3：逐事件扫描 cut 中波形 + 峰值拟合 =================
+    c3 = ROOT.TCanvas("c3", "Peak fit scan (cut waveforms)", 1200, 900)
+    c3.Divide(2, 1)
+
+    gRaw3 = ROOT.TGraph()
+    gRaw3.SetName("gRaw3")
+    gSig3 = ROOT.TGraph()
+    gSig3.SetName("gSig3")
+    gFit3 = ROOT.TGraph()
+    gFit3.SetName("gFit3")
+    gCross10 = ROOT.TGraph()
+    gCross10.SetName("gCross10")
+    gCross90 = ROOT.TGraph()
+    gCross90.SetName("gCross90")
+    gCrossCFD = ROOT.TGraph()
+    gCrossCFD.SetName("gCrossCFD")
+
+    keep3 = []   # 仅保存当前事件的竖直标注线，避免污染 c1/c2 的 keep 列表
+
+    cur = 0
+    n_scan = len(scan_waves)
+    if n_scan == 0:
+        print("没有可扫描的 cut 内波形。")
+    done = False
+    while not done and 0 <= cur < n_scan:
+        del keep3[:]
+
+        item = scan_waves[cur]
+        samples = np.asarray(item["samples"], dtype=np.float64)
+        res = analyze_peak(samples)
+        if res is None:  # 理论上不会发生
+            cur += 1
+            continue
+
+        color = CUT_COLORS[item["cidx"]]
+
+        # ---- 原始波形（按粒子种类着色）----
+        gRaw3.Set(0)
+        gRaw3.SetLineColor(color)
+        gRaw3.SetLineWidth(1)
+        for j in range(res["n"]):
+            gRaw3.SetPoint(gRaw3.GetN(), j, samples[j])
+        gRaw3.SetTitle(
+            f"[{cur}/{n_scan - 1}] {CUT_NAMES[item['cidx']]} "
+            f"(entry {item['entry']}, E_gagg={item['g_en']:.0f}, "
+            f"E_d2={item['d2_e0']:.1f});Sample index;ADC")
+
+        # ---- 基线扣除后的原波形（无移动平均）----
+        gSig3.Set(0)
+        gSig3.SetLineColor(color)
+        gSig3.SetLineWidth(1)
+        for j in range(res["n"]):
+            gSig3.SetPoint(gSig3.GetN(), j, res["sig"][j])
+        gSig3.SetTitle(
+            "Baseline-subtracted waveform (no moving average);Sample index;ADC")
+
+        # ---- 二次多项式拟合曲线（峰位）----
+        gFit3.Set(0)
+        gFit3.SetLineColor(ROOT.kRed)
+        gFit3.SetLineWidth(2)
+        for xx, yy in zip(res["fit_x"], res["fit_y"]):
+            gFit3.SetPoint(gFit3.GetN(), float(xx), float(yy))
+
+        # ---- 三个过阈点附近的二次多项式拟合曲线 ----
+        for gr, xxk, yyk, cc in [
+            (gCross10, "fit10_x", "fit10_y", ROOT.kOrange + 2),
+            (gCross90, "fit90_x", "fit90_y", ROOT.kMagenta + 2),
+            (gCrossCFD, "fitcfd_x", "fitcfd_y", ROOT.kRed),
+        ]:
+            gr.Set(0)
+            gr.SetLineColor(cc)
+            gr.SetLineWidth(2)
+            if res[xxk] is not None:
+                for xx, yy in zip(res[xxk], res[yyk]):
+                    gr.SetPoint(gr.GetN(), float(xx), float(yy))
+
+        # ---- pad 1：原始波形 + 峰位标记 ----
+        c3.cd(1)
+        c3.GetPad(1).SetGrid()
+        gRaw3.Draw("AL")
+        ymin = ROOT.gPad.GetUymin()
+        ymax = ROOT.gPad.GetUymax()
+        if 0 <= res["t_peak"] < res["n"]:
+            keep3.extend(draw_vline(res["t_peak"], ymin, ymax, ROOT.kGreen + 2,
+                                    f"t_peak={res['t_peak']:.1f}"))
+
+        # ---- pad 2：基线扣除波形 + 多项式拟合 + 过阈点标记 ----
+        c3.cd(2)
+        c3.GetPad(2).SetGrid()
+        gSig3.Draw("AL")
+        gFit3.Draw("L SAME")
+        for gr in (gCross10, gCross90, gCrossCFD):
+            if gr.GetN() > 0:
+                gr.Draw("L SAME")
+        ymin = ROOT.gPad.GetUymin()
+        ymax = ROOT.gPad.GetUymax()
+        for kk, cc, lbl in [
+            (res["t10"], ROOT.kOrange + 2,
+             f"t10={res['t10']:.1f} ({RISE_LOW_FRAC * 100:.0f}%)"),
+            (res["t90"], ROOT.kMagenta + 2,
+             f"t90={res['t90']:.1f} ({RISE_HIGH_FRAC * 100:.0f}%)"),
+            (res["t_cfd"], ROOT.kRed,
+             f"t_cfd={res['t_cfd']:.1f} ({CFD_FRAC * 100:.0f}%)"),
+        ]:
+            if kk is not None and 0 <= kk < res["n"]:
+                keep3.extend(draw_vline(kk, ymin, ymax, cc, lbl))
+
+        # 非整数峰位：二次多项式拟合求得的亚采样峰值点（t_peak, peak_amp）
+        if 0 <= res["t_peak"] < res["n"]:
+            keep3.extend(draw_vline(
+                res["t_peak"], ymin, ymax, ROOT.kGreen + 2,
+                f"poly peak: t={res['t_peak']:.2f}, A={res['peak_amp']:.1f}"))
+            mk = ROOT.TMarker(res["t_peak"], res["peak_amp"], 20)
+            mk.SetMarkerColor(ROOT.kGreen + 2)
+            mk.SetMarkerSize(1.6)
+            mk.Draw("SAME")
+            keep3.append(mk)
+        c3.Update()
+
+        # ---- 终端交互：非阻塞读取命令 ----
+        sys.stdout.write(
+            f"[Event {cur}/{n_scan - 1}] {CUT_NAMES[item['cidx']]}  "
+            f"回车=下一个, p=上一个, q=退出, 数字=跳转: ")
+        sys.stdout.flush()
+
+        got = None
+        while got is None:
+            ROOT.gSystem.ProcessEvents()
+            if c1.IsZombie() or c2.IsZombie() or c3.IsZombie():
+                got = "q"
                 break
+            r, _, _ = select.select([sys.stdin], [], [], 0.1)
+            if r:
+                got = sys.stdin.readline().strip()
+
+        tok = got.strip()
+        if tok in ("q", "Q"):
+            done = True
+        elif tok in ("p", "P"):
+            if cur > 0:
+                cur -= 1
+            else:
+                print("(already at first event)")
+        elif tok == "":
+            cur += 1
+        else:
+            try:
+                v = int(tok)
+                if 0 <= v < n_scan:
+                    cur = v
+                else:
+                    print(f"Invalid event index: {tok} (range 0..{n_scan - 1})")
+            except ValueError:
+                print(f"Unknown command: {tok}")
+
+    print("\nDone.")
 
 
 if __name__ == "__main__":
