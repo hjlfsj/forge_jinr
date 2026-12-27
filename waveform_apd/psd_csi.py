@@ -20,7 +20,8 @@ psd_csi.py — CsI 脉冲波形 PSD：上升时间法 + CFD 门控积分法，�
       5) PID = 1 - Q_fast/(Q_fast+Q_slow) = Q_slow/(Q_fast+Q_slow)。
 
 画布：
-  c1（1×2）：上 = 逐事件原始波形；下 = 基线扣除波形 + 定位点（t10/t90/t_cfd/t_peak）标注；
+  c1（1×2）：上 = 逐事件原始波形（标注上升时间起止 t10/t90、峰值 t_peak + 峰值二次拟合曲线）；
+             下 = 基线扣除波形（标注积分起点 t_cfd、过阈精化二次拟合曲线、快/慢两个积分终止区域）；
   c2（1×2）：上 = 上升时间 vs 能量；下 = 积分比值 (PID) vs 能量。
 
 交互：回车=下一个，p=上一个，q=退出，数字=跳到指定有效事件序号。
@@ -35,6 +36,7 @@ psd_csi.py — CsI 脉冲波形 PSD：上升时间法 + CFD 门控积分法，�
 import os
 import sys
 import math
+import re
 import argparse
 import select
 
@@ -53,20 +55,60 @@ N_BASELINE = 150         # 基线：前 N 个采样平均
 
 RISE_LOW_FRAC = 0.10     # 上升时间下限（峰值比例）
 RISE_HIGH_FRAC = 0.80    # 上升时间上限（峰值比例）
-CFD_FRAC = 0.20          # CFD 恒定比例
+CFD_FRAC = 0.10          # CFD 恒定比例
 PEAK_FIT_HALF = 100      # 二次多项式拟合半宽（峰位 ± 该值）
 CROSS_FIT_HALF = 10      # 过阈精化：插值结果前后各取 10 点做二次多项式拟合
 
-D_FAST = 150             # 快积分窗宽（采样点数）
+D_FAST = 150           # 快积分窗宽（采样点数）
 D_SLOW = 350             # 慢积分窗终点（采样点数）
 
 MAX_SAMPLES = 4000       # 单条波形最大采样数（CsI 总长 4000 点）
+MAX_CH_EVENTS = 100000   # 默认只读取所选通道的前 N 个事件
 
 # 直方图 / 图轴范围
-ENERGY_MAX = 65536.0     # 能量轴上限 (ADC)
+ENERGY_MAX = 60000.0     # 能量轴上限 (keV，刻度后)
 RISE_MAX_NS = 2500.0     # 上升时间轴上限 (ns)
 PID_MIN = 0.0            # PID 轴下限
 PID_MAX = 1.0            # PID 轴上限
+
+# 能量刻度系数 E_keV = k * ADC + b（用户提供）
+CALIB = {
+    6: (1.61514809, 1383.69196817),   # ch6：k (keV/ch), b (keV)
+    7: (1.93843417, 1663.82416296),   # ch7：k (keV/ch), b (keV)
+}
+
+CUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cut")  # TCutG 宏文件目录
+GAMMA_CUT = "gamma_cut"  # gamma cut 文件名（不含 .C）
+ALPHA_CUT = "alpha_cut"  # alpha cut 文件名（不含 .C）
+
+
+# ---------------------------------------------------------------------------
+# Cut 文件解析（解析 TCutG 宏并重建 ROOT.TCutG 对象）
+# ---------------------------------------------------------------------------
+def load_cut(name, path, xk=1.0, xb=0.0):
+    """解析 ROOT 生成的 TCutG 宏文件，返回重建的 ROOT.TCutG 对象。
+
+    xk/xb 用于把 x 坐标（ADC 能量）转换为 keV：x_keV = xk*x_ADC + xb。
+    """
+    pts = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            m = re.search(
+                r"SetPoint\(\s*\d+\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)",
+                line,
+            )
+            if m:
+                pts.append((float(m.group(1)), float(m.group(2))))
+    if len(pts) < 3:
+        raise SystemExit(f"cut 文件 {path} 顶点不足: {len(pts)}")
+
+    if np.allclose(pts[0], pts[-1]):
+        pts = pts[:-1]
+
+    cut = ROOT.TCutG(name, len(pts))
+    for i, (x, y) in enumerate(pts):
+        cut.SetPoint(i, xk * x + xb, y)
+    return cut
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +154,43 @@ def quad_poly_peak(xs, ys):
     return best_x, best_y
 
 
+def poly_fit_quad(xs, ys):
+    """二次多项式最小二乘拟合，返回 (a2, a1, a0)；点数 < 3 返回 None。"""
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    if len(xs) < 3:
+        return None
+    a2, a1, a0 = np.polyfit(xs, ys, 2)
+    return a2, a1, a0
+
+
+def crossing_window(sig, x_approx):
+    """过阈精化使用的局部拟合窗口 [lo, hi]；点数不足返回 None。"""
+    if x_approx is None:
+        return None
+    n = sig.size
+    i0 = int(math.floor(x_approx))
+    lo = max(0, i0 - CROSS_FIT_HALF)
+    hi = min(n - 1, i0 + CROSS_FIT_HALF)
+    if hi - lo + 1 < 3:
+        return None
+    return lo, hi
+
+
+def crossing_fit(sig, x_approx):
+    """返回过阈精化窗口的二次拟合 (lo, hi, coeffs)；失败返回 None。"""
+    w = crossing_window(sig, x_approx)
+    if w is None:
+        return None
+    lo, hi = w
+    xs = np.arange(lo, hi + 1, dtype=np.float64)
+    ys = sig[lo:hi + 1]
+    coeffs = poly_fit_quad(xs, ys)
+    if coeffs is None:
+        return None
+    return lo, hi, coeffs
+
+
 def find_crossing(sig, target, i_from):
     """从 i_from 向下（向前）找上升沿上越过 target 的位置，线性插值。"""
     i = min(int(math.floor(i_from)), sig.size - 1)
@@ -134,12 +213,10 @@ def refine_crossing(sig, target, x_approx):
     """
     if x_approx is None:
         return None
-    n = sig.size
-    i0 = int(math.floor(x_approx))
-    lo = max(0, i0 - CROSS_FIT_HALF)
-    hi = min(n - 1, i0 + CROSS_FIT_HALF)
-    if hi - lo + 1 < 3:
+    w = crossing_window(sig, x_approx)
+    if w is None:
         return x_approx
+    lo, hi = w
 
     xs = np.arange(lo, hi + 1, dtype=np.float64)
     ys = sig[lo:hi + 1]
@@ -221,22 +298,30 @@ def analyze_event(samples):
     t_peak, peak_amp = quad_poly_peak(xs_fit, ys_fit)
     if peak_amp <= 0.0:
         return None
+    peak_coeffs = poly_fit_quad(xs_fit, ys_fit)
 
-    t10 = refine_crossing(sig, RISE_LOW_FRAC * peak_amp,
-                          find_crossing(sig, RISE_LOW_FRAC * peak_amp, t_peak))
-    t90 = refine_crossing(sig, RISE_HIGH_FRAC * peak_amp,
-                          find_crossing(sig, RISE_HIGH_FRAC * peak_amp, t_peak))
+    t10_approx = find_crossing(sig, RISE_LOW_FRAC * peak_amp, t_peak)
+    t10 = refine_crossing(sig, RISE_LOW_FRAC * peak_amp, t10_approx)
+    t10_fit = crossing_fit(sig, t10_approx)
+
+    t90_approx = find_crossing(sig, RISE_HIGH_FRAC * peak_amp, t_peak)
+    t90 = refine_crossing(sig, RISE_HIGH_FRAC * peak_amp, t90_approx)
+    t90_fit = crossing_fit(sig, t90_approx)
+
     if t10 is None or t90 is None or t90 <= t10:
         return None
     rise_ns = (t90 - t10) * SAMPLE_NS
 
-    t_cfd = refine_crossing(sig, CFD_FRAC * peak_amp,
-                            find_crossing(sig, CFD_FRAC * peak_amp, t_peak))
+    t_cfd_approx = find_crossing(sig, CFD_FRAC * peak_amp, t_peak)
+    t_cfd = refine_crossing(sig, CFD_FRAC * peak_amp, t_cfd_approx)
+    t_cfd_fit = crossing_fit(sig, t_cfd_approx)
     if t_cfd is None:
         return None
 
-    q_fast = window_integral(sig, t_cfd, t_cfd + D_FAST)
-    q_slow = window_integral(sig, t_cfd + D_FAST, t_cfd + D_SLOW)
+    q_fast_end = t_cfd + D_FAST
+    q_slow_end = t_cfd + D_SLOW
+    q_fast = window_integral(sig, t_cfd, q_fast_end)
+    q_slow = window_integral(sig, q_fast_end, q_slow_end)
     q_total = q_fast + q_slow
     if q_total == 0.0:
         return None
@@ -249,12 +334,20 @@ def analyze_event(samples):
         "k": k,
         "t_peak": t_peak,
         "peak_amp": peak_amp,
+        "peak_lo": lo,
+        "peak_hi": hi,
+        "peak_coeffs": peak_coeffs,
         "t10": t10,
         "t90": t90,
+        "t10_fit": t10_fit,
+        "t90_fit": t90_fit,
         "t_cfd": t_cfd,
+        "t_cfd_fit": t_cfd_fit,
         "rise_ns": rise_ns,
         "q_fast": q_fast,
         "q_slow": q_slow,
+        "q_fast_end": q_fast_end,
+        "q_slow_end": q_slow_end,
         "pid": pid,
     }
 
@@ -277,6 +370,18 @@ def draw_vline(x, ymin, ymax, color, label=None):
     return objs
 
 
+def make_fit_graph(lo, hi, coeffs, y_off=0.0):
+    """根据二次多项式系数在 [lo, hi] 上构造拟合曲线 TGraph（可加 y 偏移）。"""
+    g = ROOT.TGraph()
+    g.Set(0)
+    if coeffs is None:
+        return g
+    a2, a1, a0 = coeffs
+    for xv in range(int(lo), int(hi) + 1):
+        g.SetPoint(g.GetN(), float(xv), (a2 * xv + a1) * xv + a0 + y_off)
+    return g
+
+
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -284,14 +389,16 @@ def main():
     ap = argparse.ArgumentParser(description="CsI 波形 PSD（上升时间 + CFD 门控积分）交互显示")
     ap.add_argument("--file", default=None,
                     help="t0csi_trace root 文件完整路径")
-    ap.add_argument("--base-dir", default="/mnt/d/ubuntu_codes/jinr/data/PSD",
+    ap.add_argument("--base-dir", default="/mnt/d/ubuntu_codes/jinr/data/PSD/wave_csi",
                     help="t0csi_trace root 文件所在目录")
     ap.add_argument("--run", type=int, default=None,
                     help="run 号（生成 t0csi_trace_XXXX.root）")
     ap.add_argument("--channel", type=int, choices=[6, 7, 8], default=None,
                     help="通道 index（6/7/8）；不填则在运行时交互选择")
-    ap.add_argument("--max-events", type=int, default=None,
-                    help="调试用：最多处理的事件数（不填=全部）")
+    ap.add_argument("--max-events", type=int, default=MAX_CH_EVENTS,
+                    help="所选通道最多读取的事件数（默认 100000；设为 0 或负数表示不限制）")
+    ap.add_argument("--cut-dir", default=CUT_DIR,
+                    help="TCutG 宏文件所在目录（gamma_cut.C / alpha_cut.C）")
     args = ap.parse_args()
 
     # ---- 确定数据文件路径 ----
@@ -316,6 +423,25 @@ def main():
         raise SystemExit("通道必须是 6/7/8")
     print(f"通道 index = {channel}")
 
+    # ---- 能量刻度 E_keV = k * ADC + b ----
+    cal_k, cal_b = CALIB.get(channel, (1.0, 0.0))
+    if channel in CALIB:
+        print(f"能量刻度: E_keV = {cal_k} * ADC + {cal_b}")
+    else:
+        print(f"通道 {channel} 无刻度系数，能量保持 ADC")
+
+    # ---- 加载 cut（gamma_cut / alpha_cut，作用于 Rise time vs Energy 平面） ----
+    p_gamma = os.path.join(args.cut_dir, GAMMA_CUT + ".C")
+    p_alpha = os.path.join(args.cut_dir, ALPHA_CUT + ".C")
+    if not os.path.exists(p_gamma):
+        raise SystemExit(f"找不到 cut 文件: {p_gamma}")
+    if not os.path.exists(p_alpha):
+        raise SystemExit(f"找不到 cut 文件: {p_alpha}")
+    gamma_cut = load_cut(GAMMA_CUT, p_gamma, cal_k, cal_b)
+    alpha_cut = load_cut(ALPHA_CUT, p_alpha, cal_k, cal_b)
+    print(f"加载 cut gamma_cut: {gamma_cut.GetN()} 个顶点")
+    print(f"加载 cut alpha_cut: {alpha_cut.GetN()} 个顶点")
+
     # ---- 打开树 ----
     tf = ROOT.TFile(path)
     tree = tf.Get("tree")
@@ -338,30 +464,52 @@ def main():
     tree.SetBranchAddress("samples", samples)
 
     n_total = int(tree.GetEntries())
-    if args.max_events is not None:
-        n_total = min(n_total, args.max_events)
+    max_ch_events = args.max_events
     print(f"总 entry 数: {n_total}")
+    if max_ch_events is not None and max_ch_events > 0:
+        print(f"所选通道最多读取 {max_ch_events} 个事件")
+    else:
+        print("所选通道事件数不限")
 
     # ---- 关联图直方图 ----
     hRise = ROOT.TH2D("hRise",
-                      "Rise time vs Energy;Energy (ADC);Rise time (ns)",
-                      1000, 0, ENERGY_MAX, 500, 0, RISE_MAX_NS)
+                      "Rise time vs Energy;Energy (keV);Rise time (ns)",
+                      1000, 0, 20000, 500, 0, RISE_MAX_NS)
     hRise.SetDirectory(0)
 
     hPid = ROOT.TH2D("hPid",
-                     "PID vs Energy;Energy (ADC);PID = 1 - Q_fast/(Q_fast+Q_slow)",
-                     1000, 0, ENERGY_MAX, 1000, PID_MIN, PID_MAX)
+                     "PID vs Energy;Energy (keV);PID = 1 - Q_fast/(Q_fast+Q_slow)",
+                     1000, 0, 20000, 1000, PID_MIN, PID_MAX)
     hPid.SetDirectory(0)
+
+    # ---- 能谱（c3：总 / gamma_cut / alpha_cut） ----
+    hTotalEn = ROOT.TH1D("hTotalEn", "Total energy spectrum;Energy (keV);Counts",
+                         1000, 0, 20000)
+    hTotalEn.SetDirectory(0)
+
+    hGammaEn = ROOT.TH1D("hGammaEn", "Energy spectrum in gamma_cut;Energy (keV);Counts",
+                         1000, 0, 20000)
+    hGammaEn.SetLineColor(ROOT.kRed)
+    hGammaEn.SetDirectory(0)
+
+    hAlphaEn = ROOT.TH1D("hAlphaEn", "Energy spectrum in alpha_cut;Energy (keV);Counts",
+                         1000, 0, 20000)
+    hAlphaEn.SetLineColor(ROOT.kBlue)
+    hAlphaEn.SetDirectory(0)
 
     good_entries = []
     ana_list = []
     n_valid = 0
 
     report_every = 100000
+    ch_count = 0  # 已读取的所选通道事件数
     for i in range(n_total):
         tree.GetEntry(i)
         if int(index[0]) != channel:
             continue
+        if max_ch_events is not None and max_ch_events > 0 and ch_count >= max_ch_events:
+            break
+        ch_count += 1
         L = int(slength[0])
         if L <= 0:
             continue
@@ -371,7 +519,7 @@ def main():
         if res is None:
             continue
 
-        en = float(energy[0])
+        en = cal_k * float(energy[0]) + cal_b
         n_valid += 1
         good_entries.append(i)
         ana_list.append({
@@ -393,8 +541,14 @@ def main():
         hRise.Fill(en, res["rise_ns"])
         hPid.Fill(en, res["pid"])
 
+        hTotalEn.Fill(en)
+        if gamma_cut.IsInside(en, res["rise_ns"]):
+            hGammaEn.Fill(en)
+        if alpha_cut.IsInside(en, res["rise_ns"]):
+            hAlphaEn.Fill(en)
+
         if (i + 1) % report_every == 0:
-            print(f"  processed {i + 1}/{n_total}, valid={n_valid}", flush=True)
+            print(f"  processed {i + 1}/{n_total}, ch_events={ch_count}, valid={n_valid}", flush=True)
 
     print(f"\n有效分析事件数: {n_valid}")
     if n_valid == 0:
@@ -405,6 +559,20 @@ def main():
     c1.Divide(1, 2)
     c2 = ROOT.TCanvas("c2", "Rise time / PID vs energy", 1200, 700)
     c2.Divide(1, 2)
+
+    # ---- c3：能谱（1×3：总 / gamma_cut / alpha_cut） ----
+    c3 = ROOT.TCanvas("c3", "Energy spectra", 900, 900)
+    c3.Divide(1, 3)
+    c3.cd(1)
+    c3.GetPad(1).SetGrid()
+    hTotalEn.Draw("HIST")
+    c3.cd(2)
+    c3.GetPad(2).SetGrid()
+    hGammaEn.Draw("HIST")
+    c3.cd(3)
+    c3.GetPad(3).SetGrid()
+    hAlphaEn.Draw("HIST")
+    c3.Update()
 
     # 单个事件波形图
     gWave = ROOT.TGraph()
@@ -450,7 +618,7 @@ def main():
             gWave.SetPoint(gWave.GetN(), j, s[j])
         gWave.SetTitle(
             f"Evt {cur}/{len(good_entries) - 1} "
-            f"(raw {raw_entry}, E={a['energy']:.0f});Sample index;ADC")
+            f"(raw {raw_entry}, E={a['energy']:.0f} keV);Sample index;ADC")
 
         gSig.Set(0)
         for j in range(res["n"]):
@@ -462,24 +630,76 @@ def main():
         mRise.SetX(a["energy"]); mRise.SetY(a["rise_ns"])
         mPid.SetX(a["energy"]); mPid.SetY(a["pid"])
 
-        # ================= c1 =================
+        # ================= c1 上：原始波形 =================
         c1.cd(1)
         c1.GetPad(1).SetGrid()
         gWave.Draw("AL")
 
+        # 峰值二次多项式拟合曲线（拟合在扣基线波形上，此处加回基线还原到原始坐标）
+        gf_peak = make_fit_graph(res["peak_lo"], res["peak_hi"],
+                                 res["peak_coeffs"], y_off=res["baseline"])
+        gf_peak.SetLineColor(ROOT.kCyan + 2)
+        gf_peak.SetLineWidth(2)
+        gf_peak.Draw("SAME L")
+        keep.append(gf_peak)
+
+        ymin = ROOT.gPad.GetUymin()
+        ymax = ROOT.gPad.GetUymax()
+        for kk, color, label in [
+            (res["t10"], ROOT.kOrange + 2, f"t10={res['t10']:.1f} (rise start {RISE_LOW_FRAC*100:.0f}%)"),
+            (res["t90"], ROOT.kMagenta + 2, f"t90={res['t90']:.1f} (rise end {RISE_HIGH_FRAC*100:.0f}%)"),
+            (res["t_peak"], ROOT.kGreen + 2, f"t_peak={res['t_peak']:.1f} (peak)"),
+        ]:
+            if 0 <= kk < res["n"]:
+                keep.extend(draw_vline(kk, ymin, ymax, color, label))
+
+        # ================= c1 下：扣基线波形 =================
         c1.cd(2)
         c1.GetPad(2).SetGrid()
         gSig.Draw("AL")
         ymin = ROOT.gPad.GetUymin()
         ymax = ROOT.gPad.GetUymax()
+
+        q_start = res["t_cfd"]
+        q_fast_end = res["q_fast_end"]
+        q_slow_end = res["q_slow_end"]
+
+        # 快 / 慢两个积分窗口着色
+        for x1, x2, color in [
+            (q_start, q_fast_end, ROOT.kBlue),
+            (q_fast_end, q_slow_end, ROOT.kRed),
+        ]:
+            if x2 > x1:
+                box = ROOT.TBox(min(x1, x2), ymin, max(x1, x2), ymax)
+                box.SetFillStyle(1001)
+                box.SetFillColorAlpha(color, 0.15)
+                box.SetLineWidth(0)
+                box.Draw()
+                keep.append(box)
+
+        # 积分起点 + 两个积分终止位置
         for kk, color, label in [
-            (res["t10"], ROOT.kOrange + 2, f"t10={res['t10']:.1f} ({RISE_LOW_FRAC*100:.0f}%)"),
-            (res["t90"], ROOT.kMagenta + 2, f"t90={res['t90']:.1f} ({RISE_HIGH_FRAC*100:.0f}%)"),
-            (res["t_cfd"], ROOT.kRed, f"t_cfd={res['t_cfd']:.1f} ({CFD_FRAC*100:.0f}%)"),
-            (res["t_peak"], ROOT.kGreen + 2, f"t_peak={res['t_peak']:.1f}"),
+            (q_start, ROOT.kRed, f"t_cfd={q_start:.1f} (Q start {CFD_FRAC*100:.0f}%)"),
+            (q_fast_end, ROOT.kBlue, f"Q_fast end={q_fast_end:.1f} (t_cfd+{D_FAST})"),
+            (q_slow_end, ROOT.kViolet + 2, f"Q_slow end={q_slow_end:.1f} (t_cfd+{D_SLOW})"),
         ]:
             if 0 <= kk < res["n"]:
                 keep.extend(draw_vline(kk, ymin, ymax, color, label))
+
+        # 过阈精化的二次多项式拟合曲线（t10 / t90 / t_cfd）
+        for fit, color in [
+            (res["t10_fit"], ROOT.kOrange + 2),
+            (res["t90_fit"], ROOT.kMagenta + 2),
+            (res["t_cfd_fit"], ROOT.kRed),
+        ]:
+            if fit is not None:
+                flo, fhi, coeffs = fit
+                gf = make_fit_graph(flo, fhi, coeffs)
+                gf.SetLineColor(color)
+                gf.SetLineWidth(2)
+                gf.Draw("SAME L")
+                keep.append(gf)
+
         c1.Update()
 
         # ================= c2 =================
